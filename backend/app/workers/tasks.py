@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
-from app.db.models import AgentRun, AgentRunEvent, AuditEvent, GitHubConnection, Project, ProjectEvidence, Repository, ResumeVersion, User
+from app.db.models import AgentRun, AgentRunEvent, AuditEvent, GitHubConnection, Job, JobExtraction, Project, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
 from app.services.job_discovery import discover_greenhouse_boards
 from app.workers.celery_app import celery_app
@@ -15,6 +15,7 @@ from app.resume.compiler import compile_resume
 from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
 from app.integrations.github.client import GitHubClient
 from app.services.monitoring import WorkCancelled, acknowledge_cancellation, checkpoint
+from app.integrations.gemini.job_requirements import extract_requirements
 
 
 @celery_app.task(name="careeros.discover_jobs")
@@ -154,6 +155,46 @@ def scan_github_task(run_id: str) -> None:
                 client.close()
 
 
+@celery_app.task(name="careeros.extract_job_requirements")
+def extract_job_requirements_task(run_id: str) -> None:
+    with SessionLocal() as db:
+        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        if run is None or run.status != "PENDING":
+            return
+        try:
+            checkpoint(db, run)
+            job = db.get(Job, UUID(run.input["job_id"]))
+            if job is None or not job.description:
+                raise ValueError("Job description is unavailable")
+            source_hash = job.content_hash
+            run.started_at = datetime.now(UTC)
+            run.current_node = "extract_requirements"
+            result = extract_requirements(job.description)
+            checkpoint(db, run, lock=True)
+            model = get_settings().gemini_model
+            record = JobExtraction(user_id=run.user_id, job_id=job.id, run_id=run.id,
+                                   source_hash=source_hash, model=model, requirements=result.model_dump())
+            db.add(record)
+            db.flush()
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="requirements_extracted", payload={"model": model, "job_id": str(job.id), "count": len(result.requirements), "review_required": True}))
+            run.status = "COMPLETED"
+            run.current_node = "complete"
+            run.completed_at = datetime.now(UTC)
+            run.output = {"extraction_id": str(record.id), "review_required": True}
+            db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
+        except Exception:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            if run:
+                run.status = "FAILED"
+                run.completed_at = datetime.now(UTC)
+                run.error = "Job extraction failed; check the job description and Gemini configuration"
+                db.commit()
+
+
+
 @celery_app.task(name="careeros.recover_pending_discovery")
 def recover_pending_discovery() -> int:
     """Republish older pending runs after a failed API-to-broker handoff.
@@ -163,9 +204,9 @@ def recover_pending_discovery() -> int:
     cutoff = datetime.now(UTC) - timedelta(minutes=2)
     with SessionLocal() as db:
         runs = list(db.execute(select(AgentRun.id, AgentRun.workflow_type).where(
-            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan"]), AgentRun.status == "PENDING",
+            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan", "job_requirements"]), AgentRun.status == "PENDING",
             AgentRun.created_at < cutoff,
         ).limit(100)))
     for run_id, workflow in runs:
-        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task}[workflow].delay(str(run_id))
+        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task, "job_requirements": extract_job_requirements_task}[workflow].delay(str(run_id))
     return len(runs)

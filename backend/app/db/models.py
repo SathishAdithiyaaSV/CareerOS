@@ -121,6 +121,16 @@ class Job(UUIDTimestampMixin, Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
 
 
+class JobExtraction(UUIDTimestampMixin, Base):
+    __tablename__ = "job_extractions"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), index=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("agent_runs.id"), unique=True)
+    source_hash: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(120))
+    requirements: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class Application(UUIDTimestampMixin, Base):
     __tablename__ = "applications"
     __table_args__ = (UniqueConstraint("user_id", "job_id"),)

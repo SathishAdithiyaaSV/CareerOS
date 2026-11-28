@@ -16,6 +16,8 @@ CareerOS will not submit job applications, send email, or modify GitHub reposito
 
 The deterministic email matching component sends conflicting or close candidates to review. It accepts only previously verified thread links and domains as trusted input. It is not yet connected to Gmail, a review queue, or application updates.
 
+Job requirement extraction sends only the selected public job description to Gemini after an explicit request. Source text is untrusted, models receive no tools, and responses are validated against a schema and exact source quotations. A matching quotation does not prove a model's interpretation; extraction results are review-required and cannot change application states or eligibility decisions.
+
 The resume compiler accepts structured content through the fixed renderer only, validates bullets against approved exact evidence, and runs in a network-disabled container with shell escape disabled, a read-only root, dropped capabilities, resource limits, and a temporary working directory. Resume generation loads the user's saved project evidence and stores immutable versions. Docker daemon access is privileged and must remain restricted to trusted local operators. Generated PDFs and source are stored in PostgreSQL and are accessible only to the owning authenticated user.
 
 ## Kill switch and observability

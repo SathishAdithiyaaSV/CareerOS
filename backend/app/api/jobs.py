@@ -6,10 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
-from app.db.models import AgentRun, Job, UserProfile, UserSkill
+from app.db.models import AgentRun, Job, JobExtraction, UserProfile, UserSkill
 from app.db.session import get_db
 from app.schemas.jobs import DiscoveryResponse, GreenhouseDiscoveryRequest, JobResponse
-from app.workers.tasks import discover_jobs_task
+from app.workers.tasks import discover_jobs_task, extract_job_requirements_task
 from app.services.matching import MatchResult, Requirements, evaluate
 from app.services.monitoring import ensure_enabled
 
@@ -36,6 +36,38 @@ def discover_jobs(payload: GreenhouseDiscoveryRequest, user_id: CurrentUserId, d
 @router.get("", response_model=list[JobResponse])
 def list_jobs(_: CurrentUserId, db: Session = Depends(get_db)) -> list[Job]:
     return list(db.scalars(select(Job).where(Job.active.is_(True)).order_by(Job.created_at.desc())))
+
+
+@router.post("/{job_id}/extract", status_code=202)
+def extract_job(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_db)):
+    ensure_enabled(db, user_id)
+    job = db.get(Job, job_id)
+    if not job or not job.description:
+        raise HTTPException(404, "Job or description not found")
+    run = AgentRun(user_id=user_id, workflow_type="job_requirements", status="PENDING", input={"job_id": str(job_id)})
+    db.add(run)
+    db.commit()
+    try:
+        extract_job_requirements_task.delay(str(run.id))
+    except Exception:
+        run.status = "FAILED"
+        run.error = "Could not enqueue requirement extraction"
+        db.commit()
+        raise HTTPException(503, "Requirement extraction queue unavailable")
+    return {"run_id": str(run.id), "status": "PENDING"}
+
+
+@router.get("/{job_id}/requirements")
+def get_requirements(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_db)):
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "Job not found")
+    extraction = db.scalar(select(JobExtraction).where(JobExtraction.job_id == job_id, JobExtraction.user_id == user_id).order_by(JobExtraction.created_at.desc()).limit(1))
+    if extraction is None:
+        raise HTTPException(404, "No extraction found")
+    return {"model": extraction.model, "source_hash": extraction.source_hash,
+            "stale": extraction.source_hash != job.content_hash, "review_required": True,
+            "requirements": extraction.requirements["requirements"]}
 
 
 @router.post("/{job_id}/evaluate", response_model=MatchResult)

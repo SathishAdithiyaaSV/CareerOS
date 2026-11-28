@@ -19,6 +19,7 @@ dependencies = [
   "celery[redis]>=5.6,<6.0",
   "pypdf>=5.0,<7.0",
   "cryptography>=44,<47",
+  "google-genai>=1.0,<2.0",
 ]
 
 [project.optional-dependencies]

@@ -26,7 +26,7 @@ React dashboard -> FastAPI API -> PostgreSQL + pgvector
 2. Create a Python 3.11+ virtual environment and install the project: `python3 -m pip install -e '.[dev]'`.
 3. Start local infrastructure: `make infra-up`. PostgreSQL binds to port 5433 by default so it will not conflict with an existing local PostgreSQL; override `POSTGRES_PORT` if needed.
 4. Apply database migrations: `make migrate`.
-5. Start the API: `make api`.
+5. Start the worker in a separate terminal: `make worker`. Start the API: `make api`.
 6. Open `http://localhost:8000/docs` or call `http://localhost:8000/api/v1/health`.
 
 Run automated tests with `make test`.
@@ -37,4 +37,4 @@ CareerOS may prepare job matches and resume drafts after authorized data access.
 
 ## Current limitations
 
-This initial milestone includes local registration/login, editable candidate-profile APIs, and synchronous Greenhouse board discovery. It has no frontend, OAuth connection, background worker, requirements extraction, matching, or resume compiler yet. Discovery currently needs board tokens supplied by the user and is deliberately read-only; it never calls an ATS application-submission endpoint.
+This initial milestone includes local registration/login, editable candidate-profile APIs, and queued Greenhouse board discovery. It has no frontend, OAuth connection, scheduled monitoring, requirements extraction, matching, or resume compiler yet. Discovery currently needs board tokens supplied by the user and is deliberately read-only; it never calls an ATS application-submission endpoint. If the API crashes between saving a run and publishing its task, that run can remain pending; a transactional outbox is still needed.

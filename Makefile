@@ -1,4 +1,4 @@
-.PHONY: infra-up infra-down api migrate test
+.PHONY: infra-up infra-down api worker migrate test
 
 infra-up:
 	docker compose up -d postgres redis
@@ -8,6 +8,9 @@ infra-down:
 
 api:
 	uvicorn app.main:app --app-dir backend --reload
+
+worker:
+	PYTHONPATH=backend celery -A app.workers.celery_app:celery_app worker --loglevel=INFO
 
 migrate:
 	alembic upgrade head

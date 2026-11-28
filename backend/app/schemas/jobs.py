@@ -11,8 +11,8 @@ class GreenhouseDiscoveryRequest(BaseModel):
 class DiscoveryResponse(BaseModel):
     run_id: UUID
     status: str
-    processed: int
-    failed_boards: list[str]
+    processed: int = 0
+    failed_boards: list[str] = Field(default_factory=list)
 
 
 class JobResponse(BaseModel):

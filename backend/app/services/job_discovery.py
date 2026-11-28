@@ -20,10 +20,10 @@ def _upsert_job(db: Session, job: NormalizedJob) -> None:
     db.execute(statement)
 
 
-def discover_greenhouse_boards(db: Session, user_id: UUID, board_tokens: list[str]) -> AgentRun:
-    run = AgentRun(user_id=user_id, workflow_type="job_discovery", status="RUNNING", current_node="fetch_sources", started_at=datetime.now(UTC))
-    db.add(run)
-    db.flush()
+def discover_greenhouse_boards(db: Session, run: AgentRun, board_tokens: list[str]) -> AgentRun:
+    run.status = "RUNNING"
+    run.current_node = "fetch_sources"
+    run.started_at = datetime.now(UTC)
     client = GreenhouseClient()
     discovered = 0
     failures: list[str] = []

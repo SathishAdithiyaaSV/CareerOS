@@ -11,4 +11,5 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
     broker_transport_options={"global_keyprefix": "careeros:"},
+    beat_schedule={"recover-pending-discovery": {"task": "careeros.recover_pending_discovery", "schedule": 60.0}},
 )

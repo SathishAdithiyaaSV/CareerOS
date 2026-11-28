@@ -27,7 +27,7 @@ React dashboard -> FastAPI API -> PostgreSQL + pgvector
 2. Create a Python 3.11+ virtual environment and install the project: `python3 -m pip install -e '.[dev]'`.
 3. Start local infrastructure: `make infra-up`. PostgreSQL binds to port 5433 by default so it will not conflict with an existing local PostgreSQL; override `POSTGRES_PORT` if needed.
 4. Apply database migrations: `make migrate`.
-5. Start the worker in a separate terminal: `make worker`. Start the API: `make api`.
+5. Start the worker in a separate terminal: `make worker`. Create the ignored local `data` directory (`mkdir -p data`) and start recovery scheduling in another terminal with `make scheduler`. Start the API: `make api`.
 6. Install the dashboard with `cd frontend && npm ci`, then start it with `make frontend` from the repository root. Open `http://localhost:5173`. The API documentation is at `http://localhost:8000/docs`.
 
 Run automated tests with `make test`.
@@ -39,4 +39,4 @@ CareerOS may prepare job matches and resume drafts after authorized data access.
 
 ## Current limitations
 
-The dashboard supports login, profile editing, Greenhouse discovery, application tracking, and run summaries. OAuth connections, scheduled monitoring, automated requirements extraction, project retrieval, and resume compilation are not implemented yet. Discovery needs board tokens supplied by the user and never calls an ATS application-submission endpoint. If the API crashes between saving a run and publishing its task, that run can remain pending; a transactional outbox is still needed.
+The dashboard supports login, profile editing, Greenhouse discovery, application tracking, and run summaries. OAuth connections, scheduled monitoring, automated requirements extraction, project retrieval, and resume compilation are not implemented yet. Discovery needs board tokens supplied by the user and never calls an ATS application-submission endpoint. The scheduler periodically republishes old pending discovery runs to recover a missed API-to-broker handoff; it must be running for recovery.

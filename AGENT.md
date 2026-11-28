@@ -22,4 +22,4 @@ Application status changes use the transition table in `services/applications.py
 
 Every future workflow will have a persisted run, ordered sanitized events, cancellation checkpoints, bounded retries, and a terminal status. LLMs may return validated structured data but never directly execute authoritative actions.
 
-Job discovery is queued to a Celery worker. The worker locks the run row, ignores completed deliveries, and commits job upserts and run events together. The API-to-broker publish is not transactional; a crash between commit and publish can leave a pending run. Scheduled work, recovery, and cancellation are not yet implemented.
+Job discovery is queued to a Celery worker. The worker locks the run row, ignores completed deliveries, and commits job upserts and run events together. Celery Beat republishes old pending runs to recover a missed API-to-broker handoff. Periodic source monitoring and cancellation are not yet implemented.

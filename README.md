@@ -8,6 +8,7 @@ CareerOS is an auditable career-management agent that prepares evidence-backed j
 - Local PostgreSQL with pgvector and Redis through Docker Compose.
 - Typed environment configuration; real credentials are never tracked.
 - Initial database entities for users, agent runs, run events, and audit records.
+- Read-only Greenhouse public-board discovery with normalized, idempotently upserted jobs.
 
 ## Architecture
 
@@ -34,4 +35,4 @@ CareerOS may prepare job matches and resume drafts after authorized data access.
 
 ## Current limitations
 
-This initial milestone includes local registration/login and editable candidate-profile APIs. It has no frontend, external OAuth connection, job-source adapter, or resume compiler yet. Provider integrations will be added only after their official documentation is verified.
+This initial milestone includes local registration/login, editable candidate-profile APIs, and synchronous Greenhouse board discovery. It has no frontend, OAuth connection, background worker, requirements extraction, matching, or resume compiler yet. Discovery currently needs board tokens supplied by the user and is deliberately read-only; it never calls an ATS application-submission endpoint.

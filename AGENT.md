@@ -8,10 +8,13 @@ CareerOS is a modular monolith: FastAPI serves the user-facing API, deterministi
 - `backend/app/core`: environment-derived settings.
 - `backend/app/db`: SQLAlchemy models and session wiring.
 - `agent_runs`, `agent_run_events`, and `audit_events`: the initial observable execution record.
+- `integrations/greenhouse`: read-only adapter for the public Greenhouse Job Board API.
 
 ## Permissions
 
-No external integration is enabled in this milestone. Future GitHub access will be read-only and OAuth-scoped; Gmail will be read-only and consented. Models cannot mutate permissions, submit applications, send email, or change application status without deterministic validation.
+No OAuth integration is enabled in this milestone. Future GitHub access will be read-only and OAuth-scoped; Gmail will be read-only and consented. Models cannot mutate permissions, submit applications, send email, or change application status without deterministic validation.
+
+Greenhouse discovery is the exception: it accesses only a user-requested public board token through the documented read endpoint. It has no code path for submitting an application.
 
 ## Workflow policy
 

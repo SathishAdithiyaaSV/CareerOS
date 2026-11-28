@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     token_encryption_key: str = ""
     github_client_id: str = ""
     github_client_secret: str = ""
-    github_redirect_uri: str = "http://localhost:8000/api/auth/github/c"
+    github_redirect_uri: str = "http://localhost:8000/api/auth/github/callback"
     gemini_api_key: SecretStr = SecretStr("")
     gemini_model: str = "gemini-3.5-flash-lite"
     google_client_id: str = ""

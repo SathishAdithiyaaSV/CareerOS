@@ -60,6 +60,7 @@ def disconnect(user_id: UserId, db: Session = Depends(get_db)):
 
 
 @router.get("/api/auth/github/c", response_class=HTMLResponse)
+@router.get("/api/auth/github/callback", response_class=HTMLResponse)
 @router.get("/api/v1/auth/github/callback", response_class=HTMLResponse)
 def callback(code: str, state: str, db: Session = Depends(get_db)):
     if len(state) > 256 or len(code) > 2048:

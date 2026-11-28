@@ -34,12 +34,12 @@ def test_callback_consumes_state_and_encrypts_token(monkeypatch):
             result = client.post("/api/v1/profile/github/connect")
             assert result.status_code == 200
             state = parse_qs(urlparse(result.json()["authorization_url"]).query)["state"][0]
-            assert client.get("/api/auth/github/c", params={"code": "code", "state": "invalid"}).status_code == 400
-            assert client.get("/api/auth/github/c", params={"code": "code", "state": state}).status_code == 200
+            assert client.get("/api/auth/github/callback", params={"code": "code", "state": "invalid"}).status_code == 400
+            assert client.get("/api/auth/github/callback", params={"code": "code", "state": state}).status_code == 200
             record = session.get(GitHubConnection, user_id)
             assert record.encrypted_token != "test-access-token"
             assert Fernet(settings.token_encryption_key.encode()).decrypt(record.encrypted_token.encode()) == b"test-access-token"
-            assert client.get("/api/auth/github/c", params={"code": "code", "state": state}).status_code == 400
+            assert client.get("/api/auth/github/callback", params={"code": "code", "state": state}).status_code == 400
         finally:
             app.dependency_overrides.clear()
             session.close()

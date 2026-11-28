@@ -9,7 +9,7 @@ from app.api.deps import get_current_user_id
 from app.db.models import AgentRun, Job, JobExtraction, UserProfile, UserSkill
 from app.db.session import get_db
 from app.schemas.jobs import DiscoveryResponse, GreenhouseDiscoveryRequest, JobResponse
-from app.workers.tasks import discover_jobs_task, extract_job_requirements_task
+from app.workers.tasks import discover_jobs_task, extract_job_requirements_task, match_projects_task
 from app.services.matching import MatchResult, Requirements, evaluate
 from app.services.monitoring import ensure_enabled
 
@@ -54,6 +54,25 @@ def extract_job(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_
         run.error = "Could not enqueue requirement extraction"
         db.commit()
         raise HTTPException(503, "Requirement extraction queue unavailable")
+    return {"run_id": str(run.id), "status": "PENDING"}
+
+
+@router.post("/{job_id}/projects", status_code=202)
+def match_projects(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_db)):
+    ensure_enabled(db, user_id)
+    job = db.get(Job, job_id)
+    if not job or not job.description:
+        raise HTTPException(404, "Job or description not found")
+    run = AgentRun(user_id=user_id, workflow_type="project_matching", status="PENDING", input={"job_id": str(job_id)})
+    db.add(run)
+    db.commit()
+    try:
+        match_projects_task.delay(str(run.id))
+    except Exception:
+        run.status = "FAILED"
+        run.error = "Could not enqueue project matching"
+        db.commit()
+        raise HTTPException(503, "Project matching queue unavailable")
     return {"run_id": str(run.id), "status": "PENDING"}
 
 

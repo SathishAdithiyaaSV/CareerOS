@@ -6,6 +6,7 @@ from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, Large
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
+from pgvector.sqlalchemy import Vector
 
 from app.db.base import Base, UUIDTimestampMixin
 
@@ -36,6 +37,10 @@ class MonitoringControl(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    job_boards: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    github_daily: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_job_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_github_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class UserSkill(UUIDTimestampMixin, Base):
@@ -61,6 +66,24 @@ class ProjectEvidence(UUIDTimestampMixin, Base):
     source: Mapped[str] = mapped_column(String(40), default="user_confirmed")
 
 
+class ProjectEmbedding(Base):
+    __tablename__ = "project_embeddings"
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    embedding_model: Mapped[str] = mapped_column(String(200))
+    embedding: Mapped[list[float]] = mapped_column(Vector(384))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class JobEmbedding(Base):
+    __tablename__ = "job_embeddings"
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    embedding_model: Mapped[str] = mapped_column(String(200))
+    embedding: Mapped[list[float]] = mapped_column(Vector(384))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class OAuthState(Base):
     __tablename__ = "oauth_states"
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -75,6 +98,37 @@ class GitHubConnection(Base):
     github_user_id: Mapped[int] = mapped_column(BigInteger)
     login: Mapped[str] = mapped_column(String(255))
     encrypted_token: Mapped[str] = mapped_column(Text)
+
+
+class EmailAccount(UUIDTimestampMixin, Base):
+    __tablename__ = "email_accounts"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(320))
+    encrypted_refresh_token: Mapped[str] = mapped_column(Text)
+    history_id: Mapped[str | None] = mapped_column(String(100))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_sync: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmailMessage(UUIDTimestampMixin, Base):
+    __tablename__ = "email_messages"
+    __table_args__ = (UniqueConstraint("email_account_id", "provider_message_id"),)
+    email_account_id: Mapped[UUID] = mapped_column(ForeignKey("email_accounts.id"), index=True)
+    provider_message_id: Mapped[str] = mapped_column(String(200))
+    provider_thread_id: Mapped[str | None] = mapped_column(String(200))
+    sender: Mapped[str | None] = mapped_column(String(500))
+    subject: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    classification: Mapped[str] = mapped_column(String(40), default="UNCERTAIN")
+
+
+class EmailApplicationLink(UUIDTimestampMixin, Base):
+    __tablename__ = "email_application_links"
+    email_message_id: Mapped[UUID] = mapped_column(ForeignKey("email_messages.id"), unique=True)
+    application_id: Mapped[UUID] = mapped_column(ForeignKey("applications.id"), index=True)
+    confirmed_by_user: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class Repository(UUIDTimestampMixin, Base):

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user_id
 from app.db.models import AgentRun, AuditEvent, GitHubConnection, Project, ProjectEvidence, Repository
 from app.db.session import get_db
-from app.workers.tasks import scan_github_task
+from app.workers.tasks import analyze_project_task, scan_github_task
 from app.services.monitoring import ensure_enabled
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -79,6 +79,25 @@ def scan(user_id: UserId, db: Session = Depends(get_db)):
 @router.get("/repositories", response_model=list[RepositoryResponse])
 def repositories(user_id: UserId, db: Session = Depends(get_db)):
     return list(db.scalars(select(Repository).where(Repository.user_id == user_id).order_by(Repository.full_name)))
+
+
+@router.post("/repositories/{repository_id}/analyze", status_code=202)
+def analyze(repository_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
+    ensure_enabled(db, user_id)
+    repo = db.scalar(select(Repository).where(Repository.id == repository_id, Repository.user_id == user_id))
+    if not repo or not repo.readme_text:
+        raise HTTPException(404, "Repository or README not found")
+    run = AgentRun(user_id=user_id, workflow_type="project_analysis", status="PENDING", input={"repository_id": str(repo.id)})
+    db.add(run)
+    db.commit()
+    try:
+        analyze_project_task.delay(str(run.id))
+    except Exception:
+        run.status = "FAILED"
+        run.error = "Could not enqueue project analysis"
+        db.commit()
+        raise HTTPException(503, "Project analysis queue unavailable")
+    return {"run_id": str(run.id), "status": "PENDING"}
 
 
 def owned_project(db: Session, user_id: UUID, project_id: UUID) -> Project:

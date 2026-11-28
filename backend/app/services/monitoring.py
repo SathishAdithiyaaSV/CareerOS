@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import AgentRun, AgentRunEvent, MonitoringControl
+from app.db.models import AgentRun, AgentRunEvent, EmailAccount, MonitoringControl
 
 
 class WorkCancelled(Exception):
@@ -18,12 +18,21 @@ def ensure_enabled(db: Session, user_id) -> None:
 
 
 def checkpoint(db: Session, run: AgentRun, *, lock: bool = False) -> None:
-    query = select(MonitoringControl.enabled, MonitoringControl.stopped_at).where(MonitoringControl.user_id == run.user_id)
+    query = select(MonitoringControl.enabled, MonitoringControl.stopped_at, MonitoringControl.job_boards, MonitoringControl.github_daily).where(MonitoringControl.user_id == run.user_id)
     if lock:
         query = query.with_for_update()
     result = db.execute(query).one_or_none()
     if result is None or not result.enabled or (result.stopped_at is not None and run.created_at <= result.stopped_at):
         raise WorkCancelled()
+    if (run.input or {}).get("trigger") == "schedule":
+        if run.workflow_type == "job_discovery" and (not result.job_boards or run.input.get("board_tokens") != result.job_boards):
+            raise WorkCancelled()
+        if run.workflow_type == "github_scan" and not result.github_daily:
+            raise WorkCancelled()
+        if run.workflow_type == "gmail_sync":
+            enabled = db.scalar(select(EmailAccount.auto_sync).where(EmailAccount.user_id == run.user_id, EmailAccount.active.is_(True)))
+            if not enabled:
+                raise WorkCancelled()
 
 
 def acknowledge_cancellation(db: Session, run_id) -> None:

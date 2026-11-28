@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
-from app.db.models import AgentRun, AgentRunEvent, AuditEvent, GitHubConnection, Job, JobExtraction, Project, ProjectEvidence, Repository, ResumeVersion, User
+from app.db.models import AgentRun, AgentRunEvent, AuditEvent, EmailAccount, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
 from app.services.job_discovery import discover_greenhouse_boards
 from app.workers.celery_app import celery_app
@@ -16,6 +16,10 @@ from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
 from app.integrations.github.client import GitHubClient
 from app.services.monitoring import WorkCancelled, acknowledge_cancellation, checkpoint
 from app.integrations.gemini.job_requirements import extract_requirements
+from app.integrations.gemini.job_requirements import description_text
+from app.integrations.local_embeddings import MODEL_KEY, embed_texts
+from app.integrations.gemini.project_profile import extract_project_suggestions
+from app.integrations.gmail.client import GmailClient, InvalidCredential
 
 
 @celery_app.task(name="careeros.discover_jobs")
@@ -204,9 +208,200 @@ def recover_pending_discovery() -> int:
     cutoff = datetime.now(UTC) - timedelta(minutes=2)
     with SessionLocal() as db:
         runs = list(db.execute(select(AgentRun.id, AgentRun.workflow_type).where(
-            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan", "job_requirements"]), AgentRun.status == "PENDING",
+            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan", "job_requirements", "project_matching", "project_analysis", "gmail_sync"]), AgentRun.status == "PENDING",
             AgentRun.created_at < cutoff,
         ).limit(100)))
     for run_id, workflow in runs:
-        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task, "job_requirements": extract_job_requirements_task}[workflow].delay(str(run_id))
+        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task, "job_requirements": extract_job_requirements_task, "project_matching": match_projects_task, "project_analysis": analyze_project_task, "gmail_sync": sync_gmail_task}[workflow].delay(str(run_id))
     return len(runs)
+
+
+@celery_app.task(name="careeros.match_projects")
+def match_projects_task(run_id: str) -> None:
+    with SessionLocal() as db:
+        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        if run is None or run.status != "PENDING":
+            return
+        try:
+            checkpoint(db, run)
+            job = db.get(Job, UUID(run.input["job_id"]))
+            if job is None or not job.description:
+                raise ValueError("Job description unavailable")
+            job_text = description_text(job.description)[:10000]
+            projects = db.scalars(select(Project).where(Project.user_id == run.user_id).order_by(Project.created_at).limit(100)).all()
+            texts, eligible_projects = [], []
+            for project in projects:
+                facts = db.scalars(select(ProjectEvidence.text).where(ProjectEvidence.project_id == project.id, ProjectEvidence.source == "user_confirmed").order_by(ProjectEvidence.created_at).limit(10)).all()
+                if facts:
+                    texts.append((project.title + "\n" + "\n".join(facts))[:10000])
+                    eligible_projects.append(project)
+            if not texts:
+                raise ValueError("Add confirmed project evidence before matching")
+            run.started_at = datetime.now(UTC)
+            run.current_node = "local_embedding"
+            vectors = embed_texts([job_text, *texts])
+            checkpoint(db, run, lock=True)
+            now = datetime.now(UTC)
+            job_hash = hashlib.sha256(job_text.encode()).hexdigest()
+            job_stmt = insert(JobEmbedding).values(job_id=job.id, content_hash=job_hash, embedding_model=MODEL_KEY, embedding=vectors[0], updated_at=now)
+            db.execute(job_stmt.on_conflict_do_update(index_elements=[JobEmbedding.job_id], set_={key: getattr(job_stmt.excluded, key) for key in ("content_hash", "embedding_model", "embedding", "updated_at")}))
+            for project, text, vector in zip(eligible_projects, texts, vectors[1:], strict=True):
+                stmt = insert(ProjectEmbedding).values(project_id=project.id, content_hash=hashlib.sha256(text.encode()).hexdigest(), embedding_model=MODEL_KEY, embedding=vector, updated_at=now)
+                db.execute(stmt.on_conflict_do_update(index_elements=[ProjectEmbedding.project_id], set_={key: getattr(stmt.excluded, key) for key in ("content_hash", "embedding_model", "embedding", "updated_at")}))
+            rows = db.execute(select(Project.id, Project.title, ProjectEmbedding.embedding.cosine_distance(vectors[0]).label("distance"))
+                .join(ProjectEmbedding, ProjectEmbedding.project_id == Project.id)
+                .where(Project.user_id == run.user_id, Project.id.in_([p.id for p in eligible_projects]), ProjectEmbedding.embedding_model == MODEL_KEY)
+                .order_by("distance").limit(10)).all()
+            results = [{"project_id": str(row.id), "title": row.title, "similarity": round(1 - float(row.distance), 4)} for row in rows]
+            run.status, run.current_node, run.completed_at = "COMPLETED", "complete", now
+            run.output = {"model": MODEL_KEY, "job_content_hash": job.content_hash, "projects": results, "note": "Similarity ranks projects; it is not proof of skills or eligibility."}
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="local_project_ranking", payload={"model": MODEL_KEY, "count": len(results)}))
+            db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
+        except Exception:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            if run:
+                run.status, run.completed_at = "FAILED", datetime.now(UTC)
+                run.error = "Project matching failed; check local model and confirmed evidence"
+                db.commit()
+
+
+@celery_app.task(name="careeros.analyze_project")
+def analyze_project_task(run_id: str) -> None:
+    with SessionLocal() as db:
+        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        if run is None or run.status != "PENDING":
+            return
+        try:
+            checkpoint(db, run)
+            repo = db.scalar(select(Repository).where(Repository.id == UUID(run.input["repository_id"]), Repository.user_id == run.user_id))
+            if not repo or not repo.readme_text:
+                raise ValueError("Repository README unavailable")
+            run.started_at = datetime.now(UTC)
+            run.current_node = "analyze_readme"
+            suggestions = extract_project_suggestions(repo.readme_text)
+            checkpoint(db, run, lock=True)
+            run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
+            run.output = {"repository_id": str(repo.id), "readme_sha": repo.readme_sha, "model": get_settings().gemini_model, "review_required": True, "suggestions": suggestions.model_dump()["facts"]}
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="project_suggestions", payload={"repository_id": str(repo.id), "count": len(suggestions.facts), "review_required": True, "model": get_settings().gemini_model}))
+            db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
+        except Exception:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            if run:
+                run.status, run.completed_at = "FAILED", datetime.now(UTC)
+                run.error = "Project analysis failed; check README size and Gemini configuration"
+                db.commit()
+
+
+@celery_app.task(name="careeros.sync_gmail")
+def sync_gmail_task(run_id: str) -> None:
+    with SessionLocal() as db:
+        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        if run is None or run.status != "PENDING":
+            return
+        client = None
+        try:
+            checkpoint(db, run)
+            account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
+            if not account or not account.active:
+                raise ValueError("Gmail is not connected")
+            refresh = Fernet(get_settings().token_encryption_key.encode()).decrypt(account.encrypted_refresh_token.encode()).decode()
+            client = GmailClient(refresh)
+            run.started_at, run.current_node = datetime.now(UTC), "gmail_metadata_sync"
+            messages, history_id, resync = client.fetch_changes(account.history_id, on_step=lambda: checkpoint(db, run))
+            checkpoint(db, run, lock=True)
+            added = 0
+            for message in messages:
+                statement = insert(EmailMessage).values(email_account_id=account.id, provider_message_id=message.message_id,
+                    provider_thread_id=message.thread_id, sender=message.sender, subject=message.subject,
+                    received_at=message.received_at, classification="UNCERTAIN").on_conflict_do_nothing(index_elements=[EmailMessage.email_account_id, EmailMessage.provider_message_id]).returning(EmailMessage.id)
+                if db.execute(statement).scalar_one_or_none() is not None:
+                    added += 1
+            account.history_id, account.last_sync_at = history_id, datetime.now(UTC)
+            run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
+            run.output = {"messages_added": added, "full_resync": resync, "review_required": True}
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="gmail_metadata_synced", payload=run.output))
+            db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="gmail.synced", resource_type="email_account", resource_id=str(account.id), details={"messages_added": added, "full_resync": resync}))
+            db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
+        except InvalidCredential:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
+            if account:
+                account.active, account.auto_sync = False, False
+            run.status, run.completed_at = "FAILED", datetime.now(UTC)
+            run.error = "Gmail authorization expired or was revoked; reconnect to continue"
+            db.commit()
+        except Exception:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            if run:
+                run.status, run.completed_at = "FAILED", datetime.now(UTC)
+                run.error = "Gmail sync failed; check connection, provider access, and sync limits"
+                db.commit()
+        finally:
+            if client:
+                client.close()
+
+
+@celery_app.task(name="careeros.schedule_gmail")
+def schedule_gmail() -> int:
+    now = datetime.now(UTC)
+    queued = []
+    with SessionLocal() as db:
+        accounts = db.scalars(select(EmailAccount).join(MonitoringControl, MonitoringControl.user_id == EmailAccount.user_id)
+            .where(EmailAccount.active.is_(True), EmailAccount.auto_sync.is_(True), MonitoringControl.enabled.is_(True))
+            .with_for_update(of=EmailAccount, skip_locked=True).limit(100)).all()
+        for account in accounts:
+            if account.last_scheduled_at and account.last_scheduled_at > now - timedelta(minutes=9):
+                continue
+            exists = db.scalar(select(AgentRun.id).where(AgentRun.user_id == account.user_id, AgentRun.workflow_type == "gmail_sync", AgentRun.status.in_(["PENDING", "RUNNING"])).limit(1))
+            if exists:
+                continue
+            run = AgentRun(user_id=account.user_id, workflow_type="gmail_sync", status="PENDING", input={"trigger": "schedule"})
+            db.add(run)
+            db.flush()
+            account.last_scheduled_at = now
+            queued.append(str(run.id))
+        db.commit()
+    for run_id in queued:
+        sync_gmail_task.delay(run_id)
+    return len(queued)
+
+
+@celery_app.task(name="careeros.schedule_sources")
+def schedule_sources() -> int:
+    now = datetime.now(UTC)
+    queued = []
+    with SessionLocal() as db:
+        controls = db.scalars(select(MonitoringControl).where(MonitoringControl.enabled.is_(True))
+            .with_for_update(skip_locked=True).limit(100)).all()
+        for control in controls:
+            for workflow, enabled, last, interval in (
+                ("job_discovery", bool(control.job_boards), control.last_job_scheduled_at, timedelta(hours=1)),
+                ("github_scan", control.github_daily and db.get(GitHubConnection, control.user_id) is not None, control.last_github_scheduled_at, timedelta(days=1)),
+            ):
+                if not enabled or (last and now - last < interval):
+                    continue
+                exists = db.scalar(select(AgentRun.id).where(AgentRun.user_id == control.user_id, AgentRun.workflow_type == workflow, AgentRun.status.in_(["PENDING", "RUNNING"])).limit(1))
+                if exists:
+                    continue
+                run = AgentRun(user_id=control.user_id, workflow_type=workflow, status="PENDING", input={"board_tokens": control.job_boards, "trigger": "schedule"} if workflow == "job_discovery" else {"trigger": "schedule"})
+                db.add(run)
+                db.flush()
+                if workflow == "job_discovery":
+                    control.last_job_scheduled_at = now
+                else:
+                    control.last_github_scheduled_at = now
+                queued.append((str(run.id), workflow))
+        db.commit()
+    for run_id, workflow in queued:
+        (discover_jobs_task if workflow == "job_discovery" else scan_github_task).delay(run_id)
+    return len(queued)

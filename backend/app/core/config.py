@@ -11,7 +11,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     log_level: str = "INFO"
-    database_url: str = "postgresql+psycopg://careeros:careeros@localhost:5432/careeros"
+    database_url: str = "postgresql+psycopg://careeros:careeros@localhost:5433/careeros"
     redis_url: str = "redis://localhost:6379/0"
     secret_key: str = Field(default="unsafe-development-only")
     cors_origins: str = "http://localhost:5173"

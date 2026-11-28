@@ -15,9 +15,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenResponse:
     user = User(email=str(payload.email).lower(), name=payload.name, password_hash=hash_password(payload.password))
     db.add(user)
-    db.flush()
-    db.add(UserProfile(user_id=user.id))
     try:
+        db.flush()
+        db.add(UserProfile(user_id=user.id))
         db.commit()
     except IntegrityError:
         db.rollback()

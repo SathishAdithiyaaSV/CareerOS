@@ -1,6 +1,7 @@
 """Minimal password and signed-token helpers for local MVP authentication."""
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -66,5 +67,5 @@ def decode_access_token(token: str) -> UUID:
         if int(payload["exp"]) <= int(datetime.now(UTC).timestamp()):
             raise ValueError("Expired token")
         return UUID(payload["sub"])
-    except (ValueError, KeyError, json.JSONDecodeError):
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError, binascii.Error):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")

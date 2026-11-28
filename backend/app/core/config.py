@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     embedding_model: str | None = None
     embedding_dimension: int = 768
+    token_encryption_key: str = ""
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_redirect_uri: str = "http://localhost:8000/api/auth/github/c"
 
 
 @lru_cache

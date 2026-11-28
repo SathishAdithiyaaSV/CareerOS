@@ -8,6 +8,8 @@ Job descriptions, repositories, emails, and model output are untrusted. They are
 
 Secrets belong only in the ignored `.env` file or an environment-specific secret manager. `.env.example` contains placeholders only. Do not place credentials in source, logs, audit records, traces, or test fixtures.
 
+GitHub OAuth uses a random one-use, ten-minute state and a separate Fernet encryption key for the stored token. It requests no scopes and rejects tokens with broader scopes. The key must be kept private and backed up separately from the database; rotating it currently requires reconnecting GitHub. Local disconnect deletes the encrypted token but does not revoke the provider authorization. Live OAuth has not yet been verified.
+
 ## Authority boundaries
 
 CareerOS will not submit job applications, send email, or modify GitHub repositories. The application transition service requires explicit user confirmation for `APPLIED` and writes an application event and audit record in the same database transaction. A PostgreSQL trigger rejects updates and deletes to application events; database administrators can still alter the trigger. A user data deletion workflow is not yet implemented.

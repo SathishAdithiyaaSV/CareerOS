@@ -1,1 +1,33 @@
-CAREEROS_CODING_AGENT_BRIEF.md
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Node/Vite
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Runtime artifacts (may contain personal data)
+data/
+artifacts/
+*.pdf
+*.aux
+*.log
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/

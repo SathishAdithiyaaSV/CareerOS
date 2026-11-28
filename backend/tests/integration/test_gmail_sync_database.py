@@ -116,3 +116,52 @@ def test_repeated_sync_requests_reuse_pending_run(monkeypatch):
             app.dependency_overrides.clear()
             session.close()
             transaction.rollback()
+
+
+@pytest.mark.parametrize("category,consent,expected", [
+    ("JOB_RELATED", True, "GEMINI_COMPLETE"),
+    ("JOB_RELATED", False, "CONSENT_REQUIRED"),
+    ("UNCERTAIN", True, "REVIEW"),
+    ("JOB_RELATED", True, "GEMINI_FAILED"),
+])
+def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, category, consent, expected):
+    from app.services import email_classifier
+    from app.integrations.gemini import email_event
+    user_id, account_id, run_id = uuid4(), uuid4(), uuid4()
+    key = Fernet.generate_key()
+    calls = []
+    monkeypatch.setattr(tasks, "get_settings", lambda: get_settings().model_copy(update={"token_encryption_key": key.decode()}))
+    monkeypatch.setattr(email_classifier, "classify_email", lambda subject, body: email_classifier.Classification(category, "interview", .98))
+    def extract(subject, body):
+        calls.append(body)
+        if expected == "GEMINI_FAILED":
+            raise ValueError("provider failure with private details")
+        return {"event": "interview"}
+    monkeypatch.setattr(email_event, "extract_email_event", extract)
+    class FakeGmail:
+        def __init__(self, refresh): pass
+        def fetch_changes(self, checkpoint, started_at, on_step):
+            return [MessageMetadata("abc123", None, "sender@example.com", "Interview", None, "private email content")], "101", started_at, False
+        def close(self): pass
+    monkeypatch.setattr(tasks, "GmailClient", FakeGmail)
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        session = Session(bind=connection, join_transaction_mode="create_savepoint")
+        try:
+            session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
+            session.flush()
+            session.add(MonitoringControl(user_id=user_id, enabled=True))
+            session.add(EmailAccount(id=account_id, user_id=user_id, email="demo@example.com", encrypted_refresh_token=Fernet(key).encrypt(b"refresh").decode(), active=True, cloud_analysis_enabled=consent, history_id="100", monitoring_started_at=datetime(2023, 1, 1, tzinfo=UTC)))
+            session.add(AgentRun(id=run_id, user_id=user_id, workflow_type="gmail_sync", status="PENDING", input={}))
+            session.flush()
+            monkeypatch.setattr(tasks, "SessionLocal", lambda: Session(bind=connection, join_transaction_mode="create_savepoint"))
+            tasks.sync_gmail_task.run(str(run_id))
+            session.expire_all()
+            message = session.scalar(select(EmailMessage).where(EmailMessage.email_account_id == account_id))
+            assert message.analysis_status == expected
+            assert message.classification == "UNCERTAIN"
+            assert len(calls) == (1 if expected in {"GEMINI_COMPLETE", "GEMINI_FAILED"} else 0)
+            assert "private email content" not in str(message.extracted_data)
+        finally:
+            session.close()
+            transaction.rollback()

@@ -70,7 +70,7 @@ def callback(code: str, state: str, db: Session = Depends(get_db)):
 @router.get("/api/v1/email/account")
 def account(user_id: UserId, db: Session = Depends(get_db)):
     record = db.scalar(select(EmailAccount).where(EmailAccount.user_id == user_id))
-    return {"connected": bool(record and record.active), "email": record.email if record else None, "auto_sync": record.auto_sync if record else False, "last_sync_at": record.last_sync_at if record else None}
+    return {"connected": bool(record and record.active), "email": record.email if record else None, "auto_sync": record.auto_sync if record else False, "cloud_analysis_enabled": record.cloud_analysis_enabled if record else False, "last_sync_at": record.last_sync_at if record else None}
 
 
 @router.delete("/api/v1/email/account", status_code=204)
@@ -79,13 +79,15 @@ def disconnect(user_id: UserId, db: Session = Depends(get_db)):
     if record:
         record.active = False
         record.auto_sync = False
+        record.cloud_analysis_enabled = False
         record.encrypted_refresh_token = ""
     db.add(AuditEvent(user_id=user_id, action="gmail.disconnected", resource_type="email_account", resource_id=None, details={}))
     db.commit()
 
 
 class SyncConfig(BaseModel):
-    auto_sync: bool
+    auto_sync: bool | None = None
+    cloud_analysis_enabled: bool | None = None
 
 
 @router.patch("/api/v1/email/account")
@@ -93,10 +95,13 @@ def configure(payload: SyncConfig, user_id: UserId, db: Session = Depends(get_db
     record = db.scalar(select(EmailAccount).where(EmailAccount.user_id == user_id).with_for_update())
     if not record or not record.active:
         raise HTTPException(404, "Connect Gmail first")
-    record.auto_sync = payload.auto_sync
-    db.add(AuditEvent(user_id=user_id, action="gmail.schedule_changed", resource_type="email_account", resource_id=str(record.id), details={"auto_sync": payload.auto_sync}))
+    if payload.auto_sync is not None:
+        record.auto_sync = payload.auto_sync
+    if payload.cloud_analysis_enabled is not None:
+        record.cloud_analysis_enabled = payload.cloud_analysis_enabled
+    db.add(AuditEvent(user_id=user_id, action="gmail.settings_changed", resource_type="email_account", resource_id=str(record.id), details={"auto_sync": record.auto_sync, "cloud_analysis_enabled": record.cloud_analysis_enabled}))
     db.commit()
-    return {"auto_sync": record.auto_sync}
+    return {"auto_sync": record.auto_sync, "cloud_analysis_enabled": record.cloud_analysis_enabled}
 
 
 @router.post("/api/v1/email/sync", status_code=202)
@@ -156,7 +161,7 @@ def reviews(user_id: UserId, db: Session = Depends(get_db)):
     if account is None:
         return []
     messages = db.scalars(select(EmailMessage).where(EmailMessage.email_account_id == account.id, EmailMessage.classification == "UNCERTAIN").order_by(EmailMessage.received_at.desc().nullslast()).limit(100)).all()
-    return [{"id": str(m.id), "sender": m.sender, "subject": m.subject, "received_at": m.received_at, "classification": m.classification} for m in messages]
+    return [{"id": str(m.id), "sender": m.sender, "subject": m.subject, "received_at": m.received_at, "classification": m.classification, "classifier_label": m.classifier_label, "classifier_score": m.classifier_score, "local_category": m.local_category, "analysis_status": m.analysis_status, "extracted_data": m.extracted_data} for m in messages]
 
 
 class ReviewConfirmation(BaseModel):

@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/auth/gmail/callback"
+    email_classifier_model_id: str = "mattohan/job-tracker-email-classifier"
+    email_classifier_runtime: str = "onnx"
 
 
 @lru_cache

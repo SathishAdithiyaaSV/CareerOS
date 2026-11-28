@@ -303,6 +303,8 @@ def analyze_project_task(run_id: str) -> None:
 
 @celery_app.task(name="careeros.sync_gmail")
 def sync_gmail_task(run_id: str) -> None:
+    from app.services.email_classifier import classify_email
+    from app.integrations.gemini.email_event import extract_email_event
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
         if run is None or run.status != "PENDING":
@@ -319,14 +321,31 @@ def sync_gmail_task(run_id: str) -> None:
             attempted_credential = account.encrypted_refresh_token
             refresh = Fernet(get_settings().token_encryption_key.encode()).decrypt(account.encrypted_refresh_token.encode()).decode()
             client = GmailClient(refresh)
-            run.started_at, run.current_node = datetime.now(UTC), "gmail_metadata_sync"
+            run.started_at, run.current_node = datetime.now(UTC), "gmail_classification"
             messages, history_id, started_at, baseline_created = client.fetch_changes(account.history_id, account.monitoring_started_at, on_step=lambda: checkpoint(db, run))
-            checkpoint(db, run, lock=True)
             added = 0
             for message in messages:
+                checkpoint(db, run)
+                if db.scalar(select(EmailMessage.id).where(EmailMessage.email_account_id == account.id, EmailMessage.provider_message_id == message.message_id)):
+                    continue
+                result = classify_email(message.subject, message.body)
+                data, analysis_status = None, "REVIEW"
+                if result.category == "JOB_RELATED" and message.body:
+                    if account.cloud_analysis_enabled:
+                        checkpoint(db, run)
+                        try:
+                            data = extract_email_event(message.subject, message.body)
+                            analysis_status = "GEMINI_COMPLETE"
+                        except Exception:
+                            analysis_status = "GEMINI_FAILED"
+                    else:
+                        analysis_status = "CONSENT_REQUIRED"
+                checkpoint(db, run, lock=True)
                 statement = insert(EmailMessage).values(email_account_id=account.id, provider_message_id=message.message_id,
                     provider_thread_id=message.thread_id, sender=message.sender, subject=message.subject,
-                    received_at=message.received_at, classification="UNCERTAIN").on_conflict_do_nothing(index_elements=[EmailMessage.email_account_id, EmailMessage.provider_message_id]).returning(EmailMessage.id)
+                    received_at=message.received_at, classification="UNCERTAIN", classifier_label=result.label,
+                    classifier_score=result.score, local_category=result.category, analysis_status=analysis_status,
+                    extracted_data=data).on_conflict_do_nothing(index_elements=[EmailMessage.email_account_id, EmailMessage.provider_message_id]).returning(EmailMessage.id)
                 if db.execute(statement).scalar_one_or_none() is not None:
                     added += 1
             account.history_id, account.monitoring_started_at, account.last_sync_at = history_id, started_at, datetime.now(UTC)

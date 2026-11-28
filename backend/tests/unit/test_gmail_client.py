@@ -72,3 +72,33 @@ def test_skips_sent_drafts_archived_and_old_messages_without_reading_their_heade
     messages, _, _, _ = client.fetch_changes("100", datetime(2023, 1, 1, tzinfo=UTC))
     assert [message.message_id for message in messages] == ["a5"]
     assert metadata_requests == ["a5"]
+
+
+def test_body_extraction_excludes_attachments_and_quoted_history():
+    import base64
+    from app.integrations.gmail.client import extract_body, MessageMetadata
+    encode = lambda s: base64.urlsafe_b64encode(s.encode()).decode()
+    payload = {"mimeType": "multipart/mixed", "parts": [
+        {"mimeType": "text/plain", "body": {"data": encode("New interview invitation\nOn Monday someone wrote:\nprivate old content")}},
+        {"mimeType": "text/plain", "filename": "attachment.txt", "body": {"data": encode("attachment secret")}},
+    ]}
+    body = extract_body(payload)
+    assert body == "New interview invitation"
+    assert body not in repr(MessageMetadata("id", None, None, None, None, body))
+
+
+def test_full_body_is_only_read_for_eligible_new_inbox_message():
+    import base64
+    requests = []
+    def handle(request):
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "temporary"})
+        if request.url.path.endswith("/history"):
+            return httpx.Response(200, json={"history": [{"messagesAdded": [{"message": {"id": "abc"}}]}], "historyId": "101"})
+        requests.append(request.url.params.get("format"))
+        payload = {"labelIds": ["INBOX"], "internalDate": "1800000000000", "sizeEstimate": 100, "payload": {"mimeType": "text/plain", "headers": [], "body": {"data": base64.urlsafe_b64encode(b"Interview invitation").decode()}}}
+        return httpx.Response(200, json=payload)
+    client = GmailClient("refresh", httpx.Client(transport=httpx.MockTransport(handle)))
+    messages, _, _, _ = client.fetch_changes("100", datetime(2023, 1, 1, tzinfo=UTC))
+    assert messages[0].body == "Interview invitation"
+    assert requests == ["metadata", "metadata", "full"]

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -110,6 +110,7 @@ class EmailAccount(UUIDTimestampMixin, Base):
     monitoring_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_sync: Mapped[bool] = mapped_column(Boolean, default=False)
+    cloud_analysis_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -124,6 +125,11 @@ class EmailMessage(UUIDTimestampMixin, Base):
     subject: Mapped[str | None] = mapped_column(Text)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     classification: Mapped[str] = mapped_column(String(40), default="UNCERTAIN")
+    classifier_label: Mapped[str | None] = mapped_column(String(40))
+    classifier_score: Mapped[float | None] = mapped_column(Float)
+    local_category: Mapped[str | None] = mapped_column(String(40))
+    analysis_status: Mapped[str | None] = mapped_column(String(40))
+    extracted_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class EmailApplicationLink(UUIDTimestampMixin, Base):

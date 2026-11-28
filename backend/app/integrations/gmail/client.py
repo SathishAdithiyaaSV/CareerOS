@@ -1,6 +1,10 @@
-"""Bounded Gmail metadata synchronization; message bodies are never fetched."""
-from dataclasses import dataclass
+"""Bounded sync of new Gmail inbox messages; bodies are never persisted here."""
+import base64
+import binascii
+import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 
 import httpx
 
@@ -23,6 +27,73 @@ class MessageMetadata:
     sender: str | None
     subject: str | None
     received_at: datetime | None
+    body: str | None = field(default=None, repr=False)
+
+
+class _HTMLText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "blockquote"}:
+            self.hidden += 1
+        elif tag in {"p", "br", "div", "li"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style", "blockquote"} and self.hidden:
+            self.hidden -= 1
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def extract_body(payload: object) -> str | None:
+    """Extract a small plain-text body, ignoring attachments and quoted history."""
+    plain, html = [], []
+    stack = [(payload, 0)]
+    visited = 0
+    while stack:
+        part, depth = stack.pop()
+        visited += 1
+        if visited > 100 or depth > 10 or not isinstance(part, dict):
+            return None
+        if part.get("filename"):
+            continue
+        children = part.get("parts", [])
+        if isinstance(children, list):
+            stack.extend((child, depth + 1) for child in reversed(children))
+        mime = part.get("mimeType")
+        body = part.get("body")
+        if mime not in {"text/plain", "text/html"} or not isinstance(body, dict) or body.get("attachmentId"):
+            continue
+        encoded = body.get("data")
+        if not isinstance(encoded, str) or len(encoded) > 100_000:
+            continue
+        try:
+            decoded = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8", errors="replace")
+        except (ValueError, binascii.Error):
+            continue
+        (plain if mime == "text/plain" else html).append(decoded)
+    if plain:
+        text = "\n".join(plain)
+    elif html:
+        parser = _HTMLText()
+        parser.feed("\n".join(html))
+        text = "".join(parser.parts)
+    else:
+        return None
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith(">") or re.match(r"^On .{0,200} wrote:\s*$", line.strip(), re.IGNORECASE):
+            break
+        lines.append(line)
+    text = "\n".join(lines).strip()
+    # Long or malformed messages must be reviewed rather than partially sent.
+    return text if text and len(text) <= 12_000 else None
 
 
 class GmailClient:
@@ -140,5 +211,17 @@ class GmailClient:
                 received = None
             if received is None or received < started_at:
                 continue
-            messages.append(MessageMetadata(msg_id, payload.get("threadId"), sender[:500] if isinstance(sender, str) else None, subject[:1000] if isinstance(subject, str) else None, received))
+            body_text = None
+            size = payload.get("sizeEstimate")
+            if isinstance(size, int) and 0 <= size <= 1_000_000:
+                on_step()
+                full = self._get(f"messages/{msg_id}", {"format": "full"})
+                if full.status_code != 404:
+                    full.raise_for_status()
+                    full_payload = full.json()
+                    full_labels = full_payload.get("labelIds", [])
+                    if not isinstance(full_labels, list) or "INBOX" not in full_labels or "SENT" in full_labels or "DRAFT" in full_labels or full_payload.get("internalDate") != payload.get("internalDate"):
+                        continue
+                    body_text = extract_body(full_payload.get("payload"))
+            messages.append(MessageMetadata(msg_id, payload.get("threadId"), sender[:500] if isinstance(sender, str) else None, subject[:1000] if isinstance(subject, str) else None, received, body_text))
         return messages, checkpoint, started_at, False

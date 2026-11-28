@@ -30,6 +30,7 @@ React dashboard -> FastAPI API -> PostgreSQL + pgvector
 6. Open `http://localhost:8000/docs` or call `http://localhost:8000/api/v1/health`.
 
 Run automated tests with `make test`.
+To run the PostgreSQL integration checks against the migrated local database, run `CAREEROS_INTEGRATION_TESTS=1 python3 -m pytest backend/tests/integration`.
 
 ## Autonomy boundary
 

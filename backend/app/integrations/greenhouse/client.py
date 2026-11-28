@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from html import unescape
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -59,6 +60,9 @@ class GreenhouseClient:
         url = record.get("absolute_url")
         if job_id is None or not isinstance(title, str) or not title.strip() or not isinstance(url, str):
             raise GreenhouseError("Greenhouse job record is missing id, title, or application URL")
+        parsed_url = urlsplit(url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+            raise GreenhouseError("Greenhouse job record has an invalid application URL")
         description = record.get("content")
         if description is not None and not isinstance(description, str):
             description = None

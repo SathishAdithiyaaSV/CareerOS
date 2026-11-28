@@ -1,4 +1,4 @@
-.PHONY: infra-up infra-down api worker migrate test
+.PHONY: infra-up infra-down api worker frontend migrate test
 
 infra-up:
 	docker compose up -d postgres redis
@@ -11,6 +11,9 @@ api:
 
 worker:
 	PYTHONPATH=backend celery -A app.workers.celery_app:celery_app worker --loglevel=INFO
+
+frontend:
+	cd frontend && npm run dev
 
 migrate:
 	alembic upgrade head

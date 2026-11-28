@@ -1,4 +1,5 @@
 from uuid import UUID
+from datetime import UTC, datetime
 
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -20,7 +21,7 @@ def _upsert_job(db: Session, job: NormalizedJob) -> None:
 
 
 def discover_greenhouse_boards(db: Session, user_id: UUID, board_tokens: list[str]) -> AgentRun:
-    run = AgentRun(user_id=user_id, workflow_type="job_discovery", status="RUNNING", current_node="fetch_sources")
+    run = AgentRun(user_id=user_id, workflow_type="job_discovery", status="RUNNING", current_node="fetch_sources", started_at=datetime.now(UTC))
     db.add(run)
     db.flush()
     client = GreenhouseClient()
@@ -40,6 +41,7 @@ def discover_greenhouse_boards(db: Session, user_id: UUID, board_tokens: list[st
                 db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_failed", payload={"source": "greenhouse", "board": token, "error": str(error)[:300]}))
         run.status = "COMPLETED" if not failures else "COMPLETED_WITH_ERRORS"
         run.current_node = "complete"
+        run.completed_at = datetime.now(UTC)
         run.output = {"processed": discovered, "failed_boards": failures}
     finally:
         client.close()

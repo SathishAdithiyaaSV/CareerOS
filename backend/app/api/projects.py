@@ -8,8 +8,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
-from app.db.models import AuditEvent, Project, ProjectEvidence
+from app.db.models import AgentRun, AuditEvent, GitHubConnection, Project, ProjectEvidence, Repository
 from app.db.session import get_db
+from app.workers.tasks import scan_github_task
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 UserId = Annotated[UUID, Depends(get_current_user_id)]
@@ -42,6 +43,40 @@ class ProjectResponse(BaseModel):
 
 class ProjectDetail(ProjectResponse):
     evidence: list[EvidenceResponse]
+
+
+class RepositoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    full_name: str
+    description: str | None
+    default_branch: str
+    readme_path: str | None
+    readme_sha: str | None
+    readme_text: str | None
+    last_scanned_at: datetime
+
+
+@router.post("/scan", status_code=202)
+def scan(user_id: UserId, db: Session = Depends(get_db)):
+    if not db.get(GitHubConnection, user_id):
+        raise HTTPException(409, "Connect GitHub before scanning")
+    run = AgentRun(user_id=user_id, workflow_type="github_scan", status="PENDING", input={})
+    db.add(run)
+    db.commit()
+    try:
+        scan_github_task.delay(str(run.id))
+    except Exception:
+        run.status = "FAILED"
+        run.error = "Could not enqueue GitHub scan"
+        db.commit()
+        raise HTTPException(503, "GitHub scan queue unavailable")
+    return {"run_id": str(run.id), "status": "PENDING"}
+
+
+@router.get("/repositories", response_model=list[RepositoryResponse])
+def repositories(user_id: UserId, db: Session = Depends(get_db)):
+    return list(db.scalars(select(Repository).where(Repository.user_id == user_id).order_by(Repository.full_name)))
 
 
 def owned_project(db: Session, user_id: UUID, project_id: UUID) -> Project:

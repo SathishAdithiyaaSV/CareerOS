@@ -12,7 +12,7 @@ CareerOS is a modular monolith: FastAPI serves the user-facing API, deterministi
 
 ## Permissions
 
-GitHub OAuth is available for public information with no requested scopes and encrypted token storage; live provider verification and repository scanning remain unfinished. Gmail will be read-only and consented. Models cannot mutate permissions, submit applications, send email, or change application status without deterministic validation.
+GitHub OAuth is available for public information with no requested scopes and encrypted token storage. The worker scans at most the first 30 owned public repositories, excludes forks and archived repositories, and stores bounded README content with path and revision; it never executes repository code or changes user-confirmed project facts. Live provider verification, pagination, and semantic extraction remain unfinished. Gmail will be read-only and consented. Models cannot mutate permissions, submit applications, send email, or change application status without deterministic validation.
 
 Greenhouse discovery is the exception: it accesses only a user-requested public board token through the documented read endpoint. It has no code path for submitting an application.
 

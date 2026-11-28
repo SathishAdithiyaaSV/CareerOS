@@ -32,3 +32,14 @@ def test_rejects_path_traversal():
     client = GitHubClient(client=httpx.Client(base_url="https://api.github.com"))
     with pytest.raises(GitHubError, match="Invalid"):
         client.fetch_evidence("alice", "../secret")
+
+
+def test_list_filters_other_owners_private_forks_and_archived():
+    def repo(repo_id, owner_id, **flags):
+        return {"id": repo_id, "name": f"repo-{repo_id}", "owner": {"id": owner_id, "login": "alice"}, "private": False, "fork": False, "archived": False, **flags}
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=[repo(1, 7), repo(2, 8), repo(3, 7, fork=True), repo(4, 7, private=True), repo(5, 7, archived=True)]))
+    client = GitHubClient(client=httpx.Client(base_url="https://api.github.com", transport=transport))
+    repos, truncated = client.list_owned_public_repositories(7)
+    assert [item.github_id for item in repos] == [1]
+    assert truncated is False

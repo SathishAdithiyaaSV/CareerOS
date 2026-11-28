@@ -70,6 +70,20 @@ class GitHubConnection(Base):
     encrypted_token: Mapped[str] = mapped_column(Text)
 
 
+class Repository(UUIDTimestampMixin, Base):
+    __tablename__ = "repositories"
+    __table_args__ = (UniqueConstraint("user_id", "github_repo_id"),)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    github_repo_id: Mapped[int] = mapped_column(BigInteger)
+    full_name: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str | None] = mapped_column(Text)
+    default_branch: Mapped[str] = mapped_column(String(255))
+    readme_path: Mapped[str | None] = mapped_column(Text)
+    readme_sha: Mapped[str | None] = mapped_column(String(128))
+    readme_text: Mapped[str | None] = mapped_column(Text)
+    last_scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ResumeVersion(UUIDTimestampMixin, Base):
     __tablename__ = "resume_versions"
     __table_args__ = (UniqueConstraint("user_id", "job_id", "version"),)

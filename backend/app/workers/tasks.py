@@ -3,13 +3,17 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from cryptography.fernet import Fernet
 
-from app.db.models import AgentRun, AgentRunEvent, AuditEvent, Project, ProjectEvidence, ResumeVersion, User
+from app.core.config import get_settings
+from app.db.models import AgentRun, AgentRunEvent, AuditEvent, GitHubConnection, Project, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
 from app.services.job_discovery import discover_greenhouse_boards
 from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
 from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
+from app.integrations.github.client import GitHubClient
 
 
 @celery_app.task(name="careeros.discover_jobs")
@@ -80,6 +84,63 @@ def generate_resume_task(run_id: str) -> None:
             raise
 
 
+@celery_app.task(name="careeros.scan_github")
+def scan_github_task(run_id: str) -> None:
+    with SessionLocal() as db:
+        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        if run is None or run.status != "PENDING":
+            return
+        client = None
+        try:
+            connection = db.scalar(select(GitHubConnection).where(GitHubConnection.user_id == run.user_id).with_for_update())
+            if not connection:
+                raise ValueError("GitHub is not connected")
+            token = Fernet(get_settings().token_encryption_key.encode()).decrypt(connection.encrypted_token.encode()).decode()
+            client = GitHubClient(token=token)
+            repositories, truncated = client.list_owned_public_repositories(connection.github_user_id)
+            run.started_at = datetime.now(UTC)
+            run.current_node = "scan_repositories"
+            succeeded = failed = 0
+            for sequence, repository in enumerate(repositories, start=1):
+                try:
+                    evidence = client.fetch_evidence(repository.owner, repository.name)
+                    if evidence.full_name.casefold() != f"{repository.owner}/{repository.name}".casefold():
+                        raise ValueError("Repository identity changed during scan")
+                    values = dict(user_id=run.user_id, github_repo_id=repository.github_id,
+                                  full_name=evidence.full_name, description=evidence.description,
+                                  default_branch=evidence.default_branch, readme_path=evidence.readme_path,
+                                  readme_sha=evidence.readme_sha, readme_text=evidence.readme_text,
+                                  last_scanned_at=datetime.now(UTC))
+                    statement = insert(Repository).values(**values)
+                    with db.begin_nested():
+                        db.execute(statement.on_conflict_do_update(index_elements=[Repository.user_id, Repository.github_repo_id], set_={key: getattr(statement.excluded, key) for key in values if key not in {"user_id", "github_repo_id"}}))
+                    succeeded += 1
+                    event_type = "repository_scanned"
+                except Exception:
+                    failed += 1
+                    event_type = "repository_failed"
+                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type=event_type,
+                                     payload={"github_repo_id": repository.github_id}))
+            run.status = "COMPLETED_WITH_ERRORS" if failed else "COMPLETED"
+            run.completed_at = datetime.now(UTC)
+            run.current_node = "complete"
+            run.output = {"scanned": succeeded, "failed": failed, "truncated": truncated}
+            db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="github.scan_completed", resource_type="github_connection", resource_id=None, details=run.output))
+            db.commit()
+        except Exception:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            if run:
+                run.status = "FAILED"
+                run.completed_at = datetime.now(UTC)
+                run.error = "GitHub scan failed; check connection and provider access"
+                db.commit()
+            raise
+        finally:
+            if client:
+                client.close()
+
+
 @celery_app.task(name="careeros.recover_pending_discovery")
 def recover_pending_discovery() -> int:
     """Republish older pending runs after a failed API-to-broker handoff.
@@ -89,9 +150,9 @@ def recover_pending_discovery() -> int:
     cutoff = datetime.now(UTC) - timedelta(minutes=2)
     with SessionLocal() as db:
         runs = list(db.execute(select(AgentRun.id, AgentRun.workflow_type).where(
-            AgentRun.workflow_type.in_(["job_discovery", "resume_generation"]), AgentRun.status == "PENDING",
+            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan"]), AgentRun.status == "PENDING",
             AgentRun.created_at < cutoff,
         ).limit(100)))
     for run_id, workflow in runs:
-        (discover_jobs_task if workflow == "job_discovery" else generate_resume_task).delay(str(run_id))
+        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task}[workflow].delay(str(run_id))
     return len(runs)

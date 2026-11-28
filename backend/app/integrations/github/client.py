@@ -24,6 +24,13 @@ class RepositoryEvidence:
     readme_text: str | None
 
 
+@dataclass(frozen=True)
+class RepositorySummary:
+    github_id: int
+    owner: str
+    name: str
+
+
 class GitHubClient:
     """Read selected GitHub metadata without executing repository content."""
 
@@ -38,6 +45,28 @@ class GitHubClient:
     def close(self):
         if self._owns_client:
             self.client.close()
+
+    def list_owned_public_repositories(self, github_user_id: int) -> tuple[list[RepositorySummary], bool]:
+        """Fetch a bounded first page; report when additional repositories may exist."""
+        try:
+            response = self.client.get("/user/repos", params={"visibility": "public", "affiliation": "owner", "per_page": 30, "page": 1})
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, list):
+                raise GitHubError("Malformed repository list")
+            repositories = []
+            for record in payload:
+                if not isinstance(record, dict) or record.get("private") is not False or record.get("fork") is not False or record.get("archived") is not False:
+                    continue
+                owner = record.get("owner")
+                if not isinstance(owner, dict) or owner.get("id") != github_user_id:
+                    continue
+                name, login, repo_id = record.get("name"), owner.get("login"), record.get("id")
+                if isinstance(repo_id, int) and isinstance(name, str) and isinstance(login, str) and _OWNER.fullmatch(login) and _REPO.fullmatch(name) and name not in {".", ".."}:
+                    repositories.append(RepositorySummary(repo_id, login, name))
+            return repositories, len(payload) >= 30
+        except (httpx.HTTPError, ValueError) as error:
+            raise GitHubError("GitHub repository list failed") from error
 
     def fetch_evidence(self, owner: str, repo: str) -> RepositoryEvidence:
         if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo) or repo in {".", ".."}:

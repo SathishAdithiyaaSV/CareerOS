@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.api import gmail_auth
 from app.api.deps import get_current_user_id
 from app.core.config import get_settings
-from app.db.models import AgentRun, EmailAccount, EmailMessage, MonitoringControl, User
+from app.db.models import AgentRun, Application, Job, EmailAccount, EmailMessage, MonitoringControl, User
 from app.db.session import engine, get_db
 from app.main import app
 from app.integrations.gmail.client import HistoryExpired, MessageMetadata
@@ -48,8 +48,8 @@ def test_gmail_sync_deduplicates_and_commits_checkpoint(monkeypatch):
             session.expire_all()
             assert session.get(EmailAccount, account_id).history_id == "101"
             messages = session.scalars(select(EmailMessage).where(EmailMessage.email_account_id == account_id)).all()
-            assert len(messages) == 1 and messages[0].classification == "UNCERTAIN"
-            assert session.get(AgentRun, run_id).output["messages_added"] == 1
+            assert messages == []
+            assert session.get(AgentRun, run_id).output["messages_ignored"] == 1
         finally:
             session.close()
             transaction.rollback()
@@ -119,9 +119,10 @@ def test_repeated_sync_requests_reuse_pending_run(monkeypatch):
 
 
 @pytest.mark.parametrize("category,consent,expected", [
-    ("JOB_RELATED", True, "GEMINI_COMPLETE"),
+    ("JOB_RELATED", True, "MATCHED"),
     ("JOB_RELATED", False, "CONSENT_REQUIRED"),
-    ("UNCERTAIN", True, "REVIEW"),
+    ("UNCERTAIN", True, "IGNORED"),
+    ("JOB_RELATED", True, "UNMATCHED"),
     ("JOB_RELATED", True, "GEMINI_FAILED"),
 ])
 def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, category, consent, expected):
@@ -132,11 +133,13 @@ def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, catego
     calls = []
     monkeypatch.setattr(tasks, "get_settings", lambda: get_settings().model_copy(update={"token_encryption_key": key.decode()}))
     monkeypatch.setattr(email_classifier, "classify_email", lambda subject, body: email_classifier.Classification(category, "interview", .98))
-    def extract(subject, body):
+    application_id = uuid4()
+    def extract(subject, body, sender, applications):
+        assert [a["id"] for a in applications] == [str(application_id)]
         calls.append(body)
         if expected == "GEMINI_FAILED":
             raise ValueError("provider failure with private details")
-        return {"event": "interview"}
+        return {"application_id": str(application_id) if expected == "MATCHED" else None, "event": "interview"}
     monkeypatch.setattr(email_event, "extract_email_event", extract)
     class FakeGmail:
         def __init__(self, refresh): pass
@@ -150,6 +153,10 @@ def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, catego
         try:
             session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
             session.flush()
+            job = Job(source="test", external_id=str(uuid4()), title="Engineer", company="Demo", application_url="https://example.org", content_hash="demo")
+            session.add(job)
+            session.flush()
+            session.add(Application(id=application_id, job_id=job.id, user_id=user_id))
             session.add(MonitoringControl(user_id=user_id, enabled=True))
             session.add(EmailAccount(id=account_id, user_id=user_id, email="demo@example.com", encrypted_refresh_token=Fernet(key).encrypt(b"refresh").decode(), active=True, cloud_analysis_enabled=consent, history_id="100", monitoring_started_at=datetime(2023, 1, 1, tzinfo=UTC)))
             session.add(AgentRun(id=run_id, user_id=user_id, workflow_type="gmail_sync", status="PENDING", input={}))
@@ -158,10 +165,16 @@ def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, catego
             tasks.sync_gmail_task.run(str(run_id))
             session.expire_all()
             message = session.scalar(select(EmailMessage).where(EmailMessage.email_account_id == account_id))
-            assert message.analysis_status == expected
-            assert message.classification == "UNCERTAIN"
-            assert len(calls) == (1 if expected in {"GEMINI_COMPLETE", "GEMINI_FAILED"} else 0)
-            assert "private email content" not in str(message.extracted_data)
+            assert len(calls) == int(expected in {"MATCHED", "UNMATCHED", "GEMINI_FAILED"})
+            if expected in {"IGNORED", "GEMINI_FAILED"}:
+                assert message is None
+                assert session.get(EmailAccount, account_id).history_id == ("100" if expected == "GEMINI_FAILED" else "101")
+            else:
+                assert message.analysis_status == expected and message.classification == "JOB_RELATED"
+                assert "private email content" not in str(message.extracted_data)
+                [item] = gmail_auth.recruitment_messages(user_id, session)
+                assert item["application_id"] == (application_id if expected == "MATCHED" else None)
+                assert item["bucket"] == {"MATCHED": "matched", "UNMATCHED": "unmatched", "CONSENT_REQUIRED": "unanalyzed"}[expected]
         finally:
             session.close()
             transaction.rollback()

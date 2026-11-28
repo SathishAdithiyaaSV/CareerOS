@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user_id
 from app.api.github_auth import _cipher
 from app.core.config import get_settings
-from app.db.models import AgentRun, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, OAuthState
+from app.db.models import AgentRun, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, Job, OAuthState
 from app.db.session import get_db
 from app.integrations.gmail.oauth import GmailError, authorization_url, exchange_code
 from app.integrations.gmail.client import GmailClient
@@ -153,6 +153,23 @@ def start_from_now(user_id: UserId, db: Session = Depends(get_db)):
     db.add(AuditEvent(user_id=user_id, action="gmail.started_from_now", resource_type="email_account", resource_id=str(account.id), details={}))
     db.commit()
     return {"status": "started_from_now", "monitoring_started_at": started_at}
+
+
+@router.get("/api/v1/email/messages")
+def recruitment_messages(user_id: UserId, db: Session = Depends(get_db)):
+    query = (select(EmailMessage, Application.id, Job.company, Job.title)
+             .join(EmailAccount, EmailAccount.id == EmailMessage.email_account_id)
+             .outerjoin(EmailApplicationLink, EmailApplicationLink.email_message_id == EmailMessage.id)
+             .outerjoin(Application, (Application.id == EmailApplicationLink.application_id) & (Application.user_id == user_id))
+             .outerjoin(Job, Job.id == Application.job_id)
+             .where(EmailAccount.user_id == user_id, EmailMessage.classification != "NOT_JOB_RELATED",
+                    (EmailMessage.local_category == "JOB_RELATED") | (Application.id.is_not(None)))
+             .order_by(EmailMessage.received_at.desc().nullslast(), EmailMessage.id))
+    return [{"id": m.id, "sender": m.sender, "subject": m.subject, "received_at": m.received_at,
+             "application_id": app_id, "company": company, "title": title,
+             "event": (m.extracted_data or {}).get("event"),
+             "bucket": "matched" if app_id else "unmatched" if m.analysis_status == "UNMATCHED" else "unanalyzed"}
+            for m, app_id, company, title in db.execute(query)]
 
 
 @router.get("/api/v1/email/reviews")

@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
-from app.db.models import AgentRun, AgentRunEvent, AuditEvent, EmailAccount, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
+from app.db.models import AgentRun, AgentRunEvent, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
 from app.services.job_discovery import discover_greenhouse_boards
 from app.workers.celery_app import celery_app
@@ -183,11 +183,11 @@ def extract_job_requirements_task(run_id: str) -> None:
                                    source_hash=source_hash, model=model, requirements=result.model_dump())
             db.add(record)
             db.flush()
-            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="requirements_extracted", payload={"model": model, "job_id": str(job.id), "count": len(result.requirements), "review_required": True}))
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="requirements_extracted", payload={"model": model, "job_id": str(job.id), "count": len(result.requirements), "messages_ignored": ignored}))
             run.status = "COMPLETED"
             run.current_node = "complete"
             run.completed_at = datetime.now(UTC)
-            run.output = {"extraction_id": str(record.id), "review_required": True}
+            run.output = {"extraction_id": str(record.id), "messages_ignored": ignored}
             db.commit()
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
@@ -287,8 +287,8 @@ def analyze_project_task(run_id: str) -> None:
             suggestions = extract_project_suggestions(repo.readme_text)
             checkpoint(db, run, lock=True)
             run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
-            run.output = {"repository_id": str(repo.id), "readme_sha": repo.readme_sha, "model": get_settings().gemini_model, "review_required": True, "suggestions": suggestions.model_dump()["facts"]}
-            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="project_suggestions", payload={"repository_id": str(repo.id), "count": len(suggestions.facts), "review_required": True, "model": get_settings().gemini_model}))
+            run.output = {"repository_id": str(repo.id), "readme_sha": repo.readme_sha, "model": get_settings().gemini_model, "messages_ignored": ignored, "suggestions": suggestions.model_dump()["facts"]}
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="project_suggestions", payload={"repository_id": str(repo.id), "count": len(suggestions.facts), "messages_ignored": ignored, "model": get_settings().gemini_model}))
             db.commit()
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
@@ -323,34 +323,41 @@ def sync_gmail_task(run_id: str) -> None:
             client = GmailClient(refresh)
             run.started_at, run.current_node = datetime.now(UTC), "gmail_classification"
             messages, history_id, started_at, baseline_created = client.fetch_changes(account.history_id, account.monitoring_started_at, on_step=lambda: checkpoint(db, run))
-            added = 0
+            added = ignored = 0
+            applications = None
             for message in messages:
                 checkpoint(db, run)
                 if db.scalar(select(EmailMessage.id).where(EmailMessage.email_account_id == account.id, EmailMessage.provider_message_id == message.message_id)):
                     continue
                 result = classify_email(message.subject, message.body)
-                data, analysis_status = None, "REVIEW"
-                if result.category == "JOB_RELATED" and message.body:
-                    if account.cloud_analysis_enabled:
-                        checkpoint(db, run)
-                        try:
-                            data = extract_email_event(message.subject, message.body)
-                            analysis_status = "GEMINI_COMPLETE"
-                        except Exception:
-                            analysis_status = "GEMINI_FAILED"
-                    else:
-                        analysis_status = "CONSENT_REQUIRED"
-                checkpoint(db, run, lock=True)
+                if result.category != "JOB_RELATED" or not message.body:
+                    ignored += 1
+                    continue
+                data, analysis_status = None, "CONSENT_REQUIRED"
+                if account.cloud_analysis_enabled:
+                    if applications is None:
+                        rows = db.execute(select(Application.id, Application.status, Job.company,
+                            Job.title, Job.external_id, Job.location).join(Job, Job.id == Application.job_id)
+                            .where(Application.user_id == run.user_id).order_by(Application.id))
+                        applications = [dict(row._mapping, id=str(row.id)) for row in rows]
+                    checkpoint(db, run)
+                    data = extract_email_event(message.subject, message.body, message.sender, applications)
+                    analysis_status = "MATCHED" if data["application_id"] else "UNMATCHED"
                 statement = insert(EmailMessage).values(email_account_id=account.id, provider_message_id=message.message_id,
                     provider_thread_id=message.thread_id, sender=message.sender, subject=message.subject,
-                    received_at=message.received_at, classification="UNCERTAIN", classifier_label=result.label,
+                    received_at=message.received_at, classification="JOB_RELATED", classifier_label=result.label,
                     classifier_score=result.score, local_category=result.category, analysis_status=analysis_status,
                     extracted_data=data).on_conflict_do_nothing(index_elements=[EmailMessage.email_account_id, EmailMessage.provider_message_id]).returning(EmailMessage.id)
-                if db.execute(statement).scalar_one_or_none() is not None:
+                message_id = db.execute(statement).scalar_one_or_none()
+                if message_id is not None:
                     added += 1
+                    if analysis_status == "MATCHED":
+                        db.add(EmailApplicationLink(email_message_id=message_id,
+                            application_id=UUID(data["application_id"]), confirmed_by_user=False))
+            checkpoint(db, run, lock=True)
             account.history_id, account.monitoring_started_at, account.last_sync_at = history_id, started_at, datetime.now(UTC)
             run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
-            run.output = {"messages_added": added, "baseline_created": baseline_created, "review_required": True}
+            run.output = {"messages_added": added, "baseline_created": baseline_created, "messages_ignored": ignored}
             db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="gmail_metadata_synced", payload=run.output))
             db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="gmail.synced", resource_type="email_account", resource_id=str(account.id), details={"messages_added": added, "baseline_created": baseline_created}))
             db.commit()

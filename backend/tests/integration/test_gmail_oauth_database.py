@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(os.getenv("CAREEROS_INTEGRATION_TESTS") != "1", 
 def test_gmail_oauth_uses_single_use_state_and_encrypted_refresh(monkeypatch):
     user_id = uuid4()
     key = Fernet.generate_key()
-    settings = get_settings().model_copy(update={"google_client_id": "test", "google_client_secret": "test-secret", "token_encryption_key": key.decode()})
+    settings = get_settings().model_copy(update={"google_client_id": "test", "google_client_secret": "test-secret", "token_encryption_key": key.decode(), "google_redirect_uri": "http://localhost:8000/api/auth/gmail/callback"})
     monkeypatch.setattr(gmail_auth, "get_settings", lambda: settings)
     monkeypatch.setattr(github_auth, "get_settings", lambda: settings)
     monkeypatch.setattr(gmail_auth, "exchange_code", lambda *args: ("refresh", "demo@example.com", "123"))
@@ -35,7 +35,9 @@ def test_gmail_oauth_uses_single_use_state_and_encrypted_refresh(monkeypatch):
             app.dependency_overrides[get_current_user_id] = lambda: user_id
             client = TestClient(app)
             result = client.post("/api/v1/email/connect")
-            state = parse_qs(urlparse(result.json()["authorization_url"]).query)["state"][0]
+            query = parse_qs(urlparse(result.json()["authorization_url"]).query)
+            assert query["redirect_uri"] == ["http://localhost:8000/api/auth/gmail/callback"]
+            state = query["state"][0]
             assert client.get("/api/auth/gmail/callback", params={"code": "test", "state": state}).status_code == 200
             account = session.query(EmailAccount).filter_by(user_id=user_id).one()
             assert account.encrypted_refresh_token != "refresh"

@@ -102,11 +102,19 @@ def configure(payload: SyncConfig, user_id: UserId, db: Session = Depends(get_db
 @router.post("/api/v1/email/sync", status_code=202)
 def sync(user_id: UserId, db: Session = Depends(get_db)):
     ensure_enabled(db, user_id)
+    if not db.scalar(select(EmailAccount.active).where(EmailAccount.user_id == user_id)):
+        raise HTTPException(409, "Connect Gmail first")
+    existing = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id, AgentRun.workflow_type == "gmail_sync", AgentRun.status.in_(["PENDING", "RUNNING"])).order_by(AgentRun.created_at).limit(1))
+    if existing:
+        return {"run_id": str(existing.id), "status": existing.status, "reused": True}
     record = db.scalar(select(EmailAccount).where(EmailAccount.user_id == user_id).with_for_update())
     if not record or not record.active:
         raise HTTPException(409, "Connect Gmail first")
-    if db.scalar(select(AgentRun.id).where(AgentRun.user_id == user_id, AgentRun.workflow_type == "gmail_sync", AgentRun.status.in_(["PENDING", "RUNNING"])).limit(1)):
-        raise HTTPException(409, "A Gmail sync is already pending")
+    existing = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id, AgentRun.workflow_type == "gmail_sync", AgentRun.status.in_(["PENDING", "RUNNING"])).order_by(AgentRun.created_at).limit(1))
+    if existing:
+        result = {"run_id": str(existing.id), "status": existing.status, "reused": True}
+        db.commit()
+        return result
     run = AgentRun(user_id=user_id, workflow_type="gmail_sync", status="PENDING", input={})
     db.add(run)
     db.commit()
@@ -117,7 +125,7 @@ def sync(user_id: UserId, db: Session = Depends(get_db)):
         run.error = "Could not enqueue Gmail sync"
         db.commit()
         raise HTTPException(503, "Gmail queue unavailable")
-    return {"run_id": str(run.id), "status": "PENDING"}
+    return {"run_id": str(run.id), "status": "PENDING", "reused": False}
 
 
 @router.post("/api/v1/email/start-from-now")

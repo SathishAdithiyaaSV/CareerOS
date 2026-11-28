@@ -5,10 +5,14 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from fastapi.testclient import TestClient
 
+from app.api import gmail_auth
+from app.api.deps import get_current_user_id
 from app.core.config import get_settings
 from app.db.models import AgentRun, EmailAccount, EmailMessage, MonitoringControl, User
-from app.db.session import engine
+from app.db.session import engine, get_db
+from app.main import app
 from app.integrations.gmail.client import HistoryExpired, MessageMetadata
 from app.workers import tasks
 
@@ -82,5 +86,33 @@ def test_expired_checkpoint_stops_automatic_sync_without_importing_history(monke
             assert run.status == "FAILED" and "start from now" in run.error
             assert not session.scalars(select(EmailMessage).where(EmailMessage.email_account_id == account_id)).all()
         finally:
+            session.close()
+            transaction.rollback()
+
+
+def test_repeated_sync_requests_reuse_pending_run(monkeypatch):
+    user_id = uuid4()
+    queued = []
+    monkeypatch.setattr(gmail_auth.sync_gmail_task, "delay", lambda run_id: queued.append(run_id))
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        session = Session(bind=connection, join_transaction_mode="create_savepoint")
+        try:
+            session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
+            session.flush()
+            session.add(MonitoringControl(user_id=user_id, enabled=True))
+            session.add(EmailAccount(user_id=user_id, email="demo@example.com", encrypted_refresh_token="unused", active=True, auto_sync=False))
+            session.flush()
+            app.dependency_overrides[get_db] = lambda: session
+            app.dependency_overrides[get_current_user_id] = lambda: user_id
+            client = TestClient(app)
+            first = client.post("/api/v1/email/sync")
+            second = client.post("/api/v1/email/sync")
+            assert first.status_code == second.status_code == 202
+            assert first.json()["run_id"] == second.json()["run_id"]
+            assert second.json()["reused"] is True
+            assert queued == [first.json()["run_id"]]
+        finally:
+            app.dependency_overrides.clear()
             session.close()
             transaction.rollback()

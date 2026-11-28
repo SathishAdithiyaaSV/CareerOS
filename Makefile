@@ -1,4 +1,4 @@
-.PHONY: infra-up infra-down api worker scheduler frontend migrate test
+.PHONY: infra-up infra-down api worker scheduler frontend migrate compiler-image test
 
 infra-up:
 	docker compose up -d postgres redis
@@ -20,6 +20,9 @@ frontend:
 
 migrate:
 	alembic upgrade head
+
+compiler-image:
+	docker build -f infra/docker/resume.Dockerfile -t careeros-resume-compiler:local .
 
 test:
 	python3 -m pytest

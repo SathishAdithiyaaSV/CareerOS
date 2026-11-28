@@ -32,6 +32,7 @@ React dashboard -> FastAPI API -> PostgreSQL + pgvector
 
 Run automated tests with `make test`.
 To run the PostgreSQL integration checks against the migrated local database, run `CAREEROS_INTEGRATION_TESTS=1 python3 -m pytest backend/tests/integration`.
+To build and test the isolated resume compiler, run `make compiler-image` and `CAREEROS_COMPILER_TESTS=1 python3 -m pytest backend/tests/integration/test_resume_compiler_container.py`.
 
 ## Autonomy boundary
 
@@ -39,6 +40,6 @@ CareerOS may prepare job matches and resume drafts after authorized data access.
 
 ## Current limitations
 
-The dashboard supports login, profile editing, Greenhouse discovery, application tracking, and run summaries. OAuth connections, scheduled monitoring, automated requirements extraction, project retrieval, and resume compilation are not implemented yet. Discovery needs board tokens supplied by the user and never calls an ATS application-submission endpoint. The scheduler periodically republishes old pending discovery runs to recover a missed API-to-broker handoff; it must be running for recovery.
+The dashboard supports login, profile editing, Greenhouse discovery, application tracking, and run summaries. OAuth connections, scheduled monitoring, automated requirements extraction, project retrieval, and the resume generation API are not implemented yet. A local containerized compiler exists but is not yet connected to the API or stored resume versions. Discovery needs board tokens supplied by the user and never calls an ATS application-submission endpoint. The scheduler periodically republishes old pending discovery runs to recover a missed API-to-broker handoff; it must be running for recovery.
 
 The initial email classifier candidate is published as ONNX artifacts, without the PyTorch weights needed by the brief's initial Transformers/PyTorch runtime. No classifier inference or calibrated threshold is implemented yet; email classification defaults to uncertain. See the [model card](https://huggingface.co/mattohan/job-tracker-email-classifier).

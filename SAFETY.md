@@ -10,7 +10,7 @@ Secrets belong only in the ignored `.env` file or an environment-specific secret
 
 ## Authority boundaries
 
-CareerOS will not submit job applications, send email, or modify GitHub repositories. The application transition service requires explicit user confirmation for `APPLIED` and writes an application event in the same database transaction. The API does not expose event editing or deletion; database-level append-only enforcement is not yet implemented.
+CareerOS will not submit job applications, send email, or modify GitHub repositories. The application transition service requires explicit user confirmation for `APPLIED` and writes an application event and audit record in the same database transaction. A PostgreSQL trigger rejects updates and deletes to application events; database administrators can still alter the trigger. A user data deletion workflow is not yet implemented.
 
 The deterministic email matching component sends conflicting or close candidates to review. It accepts only previously verified thread links and domains as trusted input. It is not yet connected to Gmail, a review queue, or application updates.
 

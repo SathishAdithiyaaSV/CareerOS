@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
-from app.db.models import Application, ApplicationEvent, Job
+from app.db.models import Application, ApplicationEvent, AuditEvent, Job
 from app.db.session import get_db
 from app.services.applications import transition
 
@@ -58,6 +58,7 @@ def create(payload: CreateApplication, user_id: UserId, db: Session = Depends(ge
     try:
         db.flush()
         db.add(ApplicationEvent(application_id=application.id, new_status="DISCOVERED", source="user"))
+        db.add(AuditEvent(user_id=user_id, action="application.created", resource_type="application", resource_id=str(application.id), details={"status": "DISCOVERED"}))
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -78,6 +79,7 @@ def update(application_id: UUID, payload: TransitionRequest, user_id: UserId, db
     except ValueError as error:
         raise HTTPException(422, str(error))
     db.add(event)
+    db.add(AuditEvent(user_id=user_id, action="application.transition", resource_type="application", resource_id=str(application.id), details={"previous_status": event.previous_status, "new_status": event.new_status, "confirmed": payload.confirmed}))
     db.commit()
     return application
 

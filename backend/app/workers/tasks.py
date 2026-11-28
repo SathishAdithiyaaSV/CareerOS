@@ -402,7 +402,7 @@ def schedule_gmail() -> int:
             .where(EmailAccount.active.is_(True), EmailAccount.auto_sync.is_(True), MonitoringControl.enabled.is_(True))
             .with_for_update(of=EmailAccount, skip_locked=True).limit(100)).all()
         for account in accounts:
-            if account.last_scheduled_at and account.last_scheduled_at > now - timedelta(minutes=9):
+            if account.last_scheduled_at and account.last_scheduled_at > now - timedelta(seconds=50):
                 continue
             exists = db.scalar(select(AgentRun.id).where(AgentRun.user_id == account.user_id, AgentRun.workflow_type == "gmail_sync", AgentRun.status.in_(["PENDING", "RUNNING"])).limit(1))
             if exists:

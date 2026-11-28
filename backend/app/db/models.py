@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql import func
 
 from app.db.base import Base, UUIDTimestampMixin
 
@@ -14,6 +15,29 @@ class User(UUIDTimestampMixin, Base):
 
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(255))
+    password_hash: Mapped[str] = mapped_column(String(255))
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    education: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    experience: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    graduation_year: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class UserSkill(UUIDTimestampMixin, Base):
+    __tablename__ = "user_skills"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    skill_name: Mapped[str] = mapped_column(String(120))
+    proficiency: Mapped[str | None] = mapped_column(String(40))
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
 
 class AgentRun(UUIDTimestampMixin, Base):

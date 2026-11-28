@@ -22,8 +22,9 @@ React dashboard -> FastAPI API -> PostgreSQL + pgvector
 1. Copy `.env.example` to `.env` and set only the credentials needed for features you enable.
 2. Create a Python 3.11+ virtual environment and install the project: `python3 -m pip install -e '.[dev]'`.
 3. Start local infrastructure: `make infra-up`. PostgreSQL binds to port 5433 by default so it will not conflict with an existing local PostgreSQL; override `POSTGRES_PORT` if needed.
-4. Start the API: `make api`.
-5. Open `http://localhost:8000/docs` or call `http://localhost:8000/api/v1/health`.
+4. Apply database migrations: `make migrate`.
+5. Start the API: `make api`.
+6. Open `http://localhost:8000/docs` or call `http://localhost:8000/api/v1/health`.
 
 Run automated tests with `make test`.
 
@@ -33,4 +34,4 @@ CareerOS may prepare job matches and resume drafts after authorized data access.
 
 ## Current limitations
 
-This initial milestone has no user authentication, migrations, frontend, external OAuth connection, job-source adapter, or resume compiler yet. Provider integrations will be added only after their official documentation is verified.
+This initial milestone includes local registration/login and editable candidate-profile APIs. It has no frontend, external OAuth connection, job-source adapter, or resume compiler yet. Provider integrations will be added only after their official documentation is verified.

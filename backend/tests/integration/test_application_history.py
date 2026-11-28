@@ -5,8 +5,15 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+from fastapi.testclient import TestClient
 
 from app.db.session import engine
+from app.db.session import get_db
+from app.api.deps import get_current_user_id
+from app.db.models import ApplicationEvent, AuditEvent, Job, User
+from app.main import app
+from sqlalchemy import select
 
 pytestmark = pytest.mark.skipif(os.getenv("CAREEROS_INTEGRATION_TESTS") != "1", reason="requires migrated local PostgreSQL")
 
@@ -26,4 +33,32 @@ def test_database_rejects_application_event_changes():
                     connection.execute(text(query), {"id": event_id})
                 savepoint.rollback()
         finally:
+            transaction.rollback()
+
+
+def test_api_transition_and_audit_commit_together():
+    user_id, job_id = uuid4(), uuid4()
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        session = Session(bind=connection, join_transaction_mode="create_savepoint")
+        try:
+            session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
+            session.add(Job(id=job_id, source="test", external_id=str(job_id), company="Test", title="Role", application_url="https://example.com", content_hash="0" * 64, active=True))
+            session.flush()
+            app.dependency_overrides[get_db] = lambda: session
+            app.dependency_overrides[get_current_user_id] = lambda: user_id
+            client = TestClient(app)
+            created = client.post("/api/v1/applications", json={"job_id": str(job_id)})
+            assert created.status_code == 201
+            app_id = created.json()["id"]
+            assert client.patch(f"/api/v1/applications/{app_id}", json={"status": "SHORTLISTED"}).status_code == 200
+            denied = client.patch(f"/api/v1/applications/{app_id}", json={"status": "APPLIED"})
+            assert denied.status_code == 422
+            assert client.patch(f"/api/v1/applications/{app_id}", json={"status": "APPLIED", "confirmed": True}).status_code == 200
+            events = session.scalars(select(ApplicationEvent).where(ApplicationEvent.application_id == app_id)).all()
+            audits = session.scalars(select(AuditEvent).where(AuditEvent.resource_id == app_id)).all()
+            assert len(events) == len(audits) == 3
+        finally:
+            app.dependency_overrides.clear()
+            session.close()
             transaction.rollback()

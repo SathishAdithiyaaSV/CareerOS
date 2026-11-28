@@ -21,7 +21,7 @@ React dashboard -> FastAPI API -> PostgreSQL + pgvector
 
 ## Local setup
 
-1. Copy `.env.example` to `.env` and set only the credentials needed for features you enable.
+1. Copy `.env.example` to `.env`, replace `SECRET_KEY` with a unique random value (for example, generate one with `openssl rand -hex 32`), and set credentials for the features you enable.
 2. Create a Python 3.11+ virtual environment and install the project: `python3 -m pip install -e '.[dev]'`.
 3. Start local infrastructure: `make infra-up`. PostgreSQL binds to port 5433 by default so it will not conflict with an existing local PostgreSQL; override `POSTGRES_PORT` if needed.
 4. Apply database migrations: `make migrate`.

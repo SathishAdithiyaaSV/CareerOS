@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = "postgresql+psycopg://careeros:careeros@localhost:5433/careeros"
     redis_url: str = "redis://localhost:6379/0"
-    secret_key: str = Field(default="unsafe-development-only")
+    secret_key: str = Field(min_length=32)
     cors_origins: str = "http://localhost:5173"
     embedding_model: str | None = None
     embedding_dimension: int = 768

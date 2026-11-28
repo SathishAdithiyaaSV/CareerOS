@@ -40,6 +40,20 @@ class UserSkill(UUIDTimestampMixin, Base):
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
 
+class Project(UUIDTimestampMixin, Base):
+    __tablename__ = "projects"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
+
+
+class ProjectEvidence(UUIDTimestampMixin, Base):
+    __tablename__ = "project_evidence"
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(40), default="user_confirmed")
+
+
 class Job(UUIDTimestampMixin, Base):
     __tablename__ = "jobs"
     __table_args__ = (UniqueConstraint("source", "external_id"),)

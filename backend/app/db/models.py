@@ -58,6 +58,23 @@ class Job(UUIDTimestampMixin, Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
 
 
+class Application(UUIDTimestampMixin, Base):
+    __tablename__ = "applications"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"),)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), index=True)
+    status: Mapped[str] = mapped_column(String(40), default="DISCOVERED", index=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApplicationEvent(UUIDTimestampMixin, Base):
+    __tablename__ = "application_events"
+    application_id: Mapped[UUID] = mapped_column(ForeignKey("applications.id"), index=True)
+    previous_status: Mapped[str | None] = mapped_column(String(40))
+    new_status: Mapped[str] = mapped_column(String(40))
+    source: Mapped[str] = mapped_column(String(40), default="user")
+
+
 class AgentRun(UUIDTimestampMixin, Base):
     __tablename__ = "agent_runs"
 

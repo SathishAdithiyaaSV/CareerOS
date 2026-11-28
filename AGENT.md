@@ -16,6 +16,8 @@ No OAuth integration is enabled in this milestone. Future GitHub access will be 
 
 Greenhouse discovery is the exception: it accesses only a user-requested public board token through the documented read endpoint. It has no code path for submitting an application.
 
+Application status changes use the transition table in `services/applications.py`. Recording `APPLIED` requires an explicit confirmation flag. Each transition and its event commit in the same transaction, with a row lock to serialize concurrent updates.
+
 ## Workflow policy
 
 Every future workflow will have a persisted run, ordered sanitized events, cancellation checkpoints, bounded retries, and a terminal status. LLMs may return validated structured data but never directly execute authoritative actions.

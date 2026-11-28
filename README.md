@@ -9,6 +9,7 @@ CareerOS is an auditable career-management agent that prepares evidence-backed j
 - Typed environment configuration; real credentials are never tracked.
 - Initial database entities for users, agent runs, run events, and audit records.
 - Read-only Greenhouse public-board discovery with normalized, idempotently upserted jobs.
+- Application tracking with validated transitions, explicit confirmation for applied status, and a history of events.
 
 ## Architecture
 

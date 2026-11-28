@@ -6,10 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
-from app.db.models import AgentRun, Job
+from app.db.models import AgentRun, Job, UserProfile, UserSkill
 from app.db.session import get_db
 from app.schemas.jobs import DiscoveryResponse, GreenhouseDiscoveryRequest, JobResponse
 from app.workers.tasks import discover_jobs_task
+from app.services.matching import MatchResult, Requirements, evaluate
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 CurrentUserId = Annotated[UUID, Depends(get_current_user_id)]
@@ -33,3 +34,13 @@ def discover_jobs(payload: GreenhouseDiscoveryRequest, user_id: CurrentUserId, d
 @router.get("", response_model=list[JobResponse])
 def list_jobs(_: CurrentUserId, db: Session = Depends(get_db)) -> list[Job]:
     return list(db.scalars(select(Job).where(Job.active.is_(True)).order_by(Job.created_at.desc())))
+
+
+@router.post("/{job_id}/evaluate", response_model=MatchResult)
+def evaluate_job(job_id: UUID, requirements: Requirements, user_id: CurrentUserId, db: Session = Depends(get_db)) -> MatchResult:
+    """Evaluate user-supplied requirements; this endpoint does not extract job text."""
+    if db.get(Job, job_id) is None:
+        raise HTTPException(404, "Job not found")
+    profile = db.get(UserProfile, user_id)
+    skills = db.scalars(select(UserSkill.skill_name).where(UserSkill.user_id == user_id)).all()
+    return evaluate(requirements, list(skills), profile.graduation_year if profile else None)

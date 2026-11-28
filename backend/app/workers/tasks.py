@@ -128,7 +128,10 @@ def scan_github_task(run_id: str) -> None:
                                   last_scanned_at=datetime.now(UTC))
                     statement = insert(Repository).values(**values)
                     with db.begin_nested():
-                        db.execute(statement.on_conflict_do_update(index_elements=[Repository.user_id, Repository.github_repo_id], set_={key: getattr(statement.excluded, key) for key in values if key not in {"user_id", "github_repo_id"}}))
+                        repository_id = db.execute(statement.on_conflict_do_update(index_elements=[Repository.user_id, Repository.github_repo_id], set_={key: getattr(statement.excluded, key) for key in values if key not in {"user_id", "github_repo_id"}}).returning(Repository.id)).scalar_one()
+                        project_statement = insert(Project).values(user_id=run.user_id, repository_id=repository_id,
+                            title=repository.name[:200], description=evidence.description)
+                        db.execute(project_statement.on_conflict_do_nothing(index_elements=[Project.repository_id]))
                     succeeded += 1
                     event_type = "repository_scanned"
                 except Exception:

@@ -55,6 +55,7 @@ class UserSkill(UUIDTimestampMixin, Base):
 class Project(UUIDTimestampMixin, Base):
     __tablename__ = "projects"
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    repository_id: Mapped[UUID | None] = mapped_column(ForeignKey("repositories.id"), unique=True)
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str | None] = mapped_column(Text)
 

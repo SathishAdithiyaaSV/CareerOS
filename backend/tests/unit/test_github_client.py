@@ -43,3 +43,14 @@ def test_list_filters_other_owners_private_forks_and_archived():
     repos, truncated = client.list_owned_public_repositories(7)
     assert [item.github_id for item in repos] == [1]
     assert truncated is False
+
+
+def test_list_fetches_multiple_pages():
+    def handle(request):
+        page = int(request.url.params["page"])
+        ids = range(100) if page == 1 else range(100, 101)
+        return httpx.Response(200, json=[{"id": item, "name": f"repo-{item}", "owner": {"id": 7, "login": "alice"}, "private": False, "fork": False, "archived": False} for item in ids])
+    client = GitHubClient(client=httpx.Client(base_url="https://api.github.com", transport=httpx.MockTransport(handle)))
+    repos, truncated = client.list_owned_public_repositories(7)
+    assert len(repos) == 101
+    assert not truncated

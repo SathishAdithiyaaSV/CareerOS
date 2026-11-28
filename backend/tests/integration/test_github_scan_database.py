@@ -5,10 +5,14 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from fastapi.testclient import TestClient
 
+from app.api import projects as projects_api
+from app.api.deps import get_current_user_id
 from app.core.config import get_settings
-from app.db.models import AgentRun, AgentRunEvent, GitHubConnection, MonitoringControl, Repository, User
-from app.db.session import engine
+from app.db.models import AgentRun, AgentRunEvent, GitHubConnection, MonitoringControl, Project, ProjectEvidence, Repository, User
+from app.db.session import engine, get_db
+from app.main import app
 from app.integrations.github.client import RepositoryEvidence, RepositorySummary
 from app.workers import tasks
 
@@ -49,9 +53,48 @@ def test_scan_keeps_successful_repository_when_one_fails(monkeypatch):
             assert session.get(AgentRun, run_id).status == "COMPLETED_WITH_ERRORS"
             repositories = session.scalars(select(Repository).where(Repository.user_id == user_id)).all()
             assert len(repositories) == 1 and repositories[0].readme_sha == "sha"
+            project = session.scalar(select(Project).where(Project.repository_id == repositories[0].id))
+            assert project and project.title == "good"
+            assert not session.scalars(select(ProjectEvidence).where(ProjectEvidence.project_id == project.id)).all()
             events = session.scalars(select(AgentRunEvent).where(AgentRunEvent.agent_run_id == run_id)).all()
             assert len(events) == 2
             assert "test-token" not in str([event.payload for event in events])
+            project.title = "User edited title"
+            next_run = uuid4()
+            session.add(AgentRun(id=next_run, user_id=user_id, workflow_type="github_scan", status="PENDING", input={}))
+            session.flush()
+            tasks.scan_github_task.run(str(next_run))
+            session.expire_all()
+            assert session.get(Project, project.id).title == "User edited title"
+            assert len(session.scalars(select(Project).where(Project.repository_id == repositories[0].id)).all()) == 1
         finally:
+            session.close()
+            transaction.rollback()
+
+
+def test_repeated_scan_requests_reuse_pending_run(monkeypatch):
+    user_id = uuid4()
+    queued = []
+    monkeypatch.setattr(projects_api.scan_github_task, "delay", lambda run_id: queued.append(run_id))
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        session = Session(bind=connection, join_transaction_mode="create_savepoint")
+        try:
+            session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
+            session.flush()
+            session.add(MonitoringControl(user_id=user_id, enabled=True))
+            session.add(GitHubConnection(user_id=user_id, github_user_id=7, login="alice", encrypted_token="unused"))
+            session.flush()
+            app.dependency_overrides[get_db] = lambda: session
+            app.dependency_overrides[get_current_user_id] = lambda: user_id
+            client = TestClient(app)
+            first = client.post("/api/v1/projects/scan")
+            second = client.post("/api/v1/projects/scan")
+            assert first.status_code == second.status_code == 202
+            assert first.json()["run_id"] == second.json()["run_id"]
+            assert second.json()["reused"] is True
+            assert queued == [first.json()["run_id"]]
+        finally:
+            app.dependency_overrides.clear()
             session.close()
             transaction.rollback()

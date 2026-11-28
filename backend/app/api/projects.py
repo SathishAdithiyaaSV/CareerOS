@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
-from app.db.models import AgentRun, AuditEvent, GitHubConnection, Project, ProjectEvidence, Repository
+from app.db.models import AgentRun, AuditEvent, GitHubConnection, MonitoringControl, Project, ProjectEvidence, Repository
 from app.db.session import get_db
 from app.workers.tasks import analyze_project_task, scan_github_task
 from app.services.monitoring import ensure_enabled
@@ -39,6 +39,7 @@ class ProjectResponse(BaseModel):
     id: UUID
     title: str
     description: str | None
+    repository_id: UUID | None
     created_at: datetime
 
 
@@ -61,8 +62,16 @@ class RepositoryResponse(BaseModel):
 @router.post("/scan", status_code=202)
 def scan(user_id: UserId, db: Session = Depends(get_db)):
     ensure_enabled(db, user_id)
+    enabled = db.scalar(select(MonitoringControl.enabled).where(MonitoringControl.user_id == user_id).with_for_update())
+    if not enabled:
+        raise HTTPException(409, "Monitoring is stopped")
     if not db.get(GitHubConnection, user_id):
         raise HTTPException(409, "Connect GitHub before scanning")
+    existing = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id, AgentRun.workflow_type == "github_scan", AgentRun.status.in_(["PENDING", "RUNNING"])).order_by(AgentRun.created_at).limit(1))
+    if existing:
+        result = {"run_id": str(existing.id), "status": existing.status, "reused": True}
+        db.commit()
+        return result
     run = AgentRun(user_id=user_id, workflow_type="github_scan", status="PENDING", input={})
     db.add(run)
     db.commit()
@@ -73,7 +82,7 @@ def scan(user_id: UserId, db: Session = Depends(get_db)):
         run.error = "Could not enqueue GitHub scan"
         db.commit()
         raise HTTPException(503, "GitHub scan queue unavailable")
-    return {"run_id": str(run.id), "status": "PENDING"}
+    return {"run_id": str(run.id), "status": "PENDING", "reused": False}
 
 
 @router.get("/repositories", response_model=list[RepositoryResponse])

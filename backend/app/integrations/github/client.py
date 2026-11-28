@@ -47,24 +47,27 @@ class GitHubClient:
             self.client.close()
 
     def list_owned_public_repositories(self, github_user_id: int) -> tuple[list[RepositorySummary], bool]:
-        """Fetch a bounded first page; report when additional repositories may exist."""
+        """Fetch up to five pages and report when more repositories may exist."""
         try:
-            response = self.client.get("/user/repos", params={"visibility": "public", "affiliation": "owner", "per_page": 30, "page": 1})
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, list):
-                raise GitHubError("Malformed repository list")
             repositories = []
-            for record in payload:
-                if not isinstance(record, dict) or record.get("private") is not False or record.get("fork") is not False or record.get("archived") is not False:
-                    continue
-                owner = record.get("owner")
-                if not isinstance(owner, dict) or owner.get("id") != github_user_id:
-                    continue
-                name, login, repo_id = record.get("name"), owner.get("login"), record.get("id")
-                if isinstance(repo_id, int) and isinstance(name, str) and isinstance(login, str) and _OWNER.fullmatch(login) and _REPO.fullmatch(name) and name not in {".", ".."}:
-                    repositories.append(RepositorySummary(repo_id, login, name))
-            return repositories, len(payload) >= 30
+            for page in range(1, 6):
+                response = self.client.get("/user/repos", params={"visibility": "public", "affiliation": "owner", "per_page": 100, "page": page})
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, list):
+                    raise GitHubError("Malformed repository list")
+                for record in payload:
+                    if not isinstance(record, dict) or record.get("private") is not False or record.get("fork") is not False or record.get("archived") is not False:
+                        continue
+                    owner = record.get("owner")
+                    if not isinstance(owner, dict) or owner.get("id") != github_user_id:
+                        continue
+                    name, login, repo_id = record.get("name"), owner.get("login"), record.get("id")
+                    if isinstance(repo_id, int) and isinstance(name, str) and isinstance(login, str) and _OWNER.fullmatch(login) and _REPO.fullmatch(name) and name not in {".", ".."}:
+                        repositories.append(RepositorySummary(repo_id, login, name))
+                if len(payload) < 100:
+                    return repositories, False
+            return repositories, True
         except (httpx.HTTPError, ValueError) as error:
             raise GitHubError("GitHub repository list failed") from error
 

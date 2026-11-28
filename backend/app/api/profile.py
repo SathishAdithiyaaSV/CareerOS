@@ -37,6 +37,8 @@ def get_profile(user_id: CurrentUserId, db: Session = Depends(get_db)) -> Profil
 @router.put("", response_model=ProfileResponse)
 def update_profile(payload: ProfileUpdate, user_id: CurrentUserId, db: Session = Depends(get_db)) -> ProfileResponse:
     profile = db.get(UserProfile, user_id)
+    if "name" in payload.model_fields_set:
+        db.get(User, user_id).name = payload.name
     profile.education = payload.education
     profile.experience = payload.experience
     profile.preferences = payload.preferences

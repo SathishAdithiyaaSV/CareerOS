@@ -10,6 +10,7 @@ class SkillInput(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=255)
     education: dict[str, Any] = Field(default_factory=dict)
     experience: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
@@ -19,4 +20,3 @@ class ProfileUpdate(BaseModel):
 
 class ProfileResponse(ProfileUpdate):
     email: str
-    name: str | None

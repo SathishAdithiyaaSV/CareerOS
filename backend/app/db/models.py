@@ -106,6 +106,7 @@ class EmailAccount(UUIDTimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(320))
     encrypted_refresh_token: Mapped[str] = mapped_column(Text)
     history_id: Mapped[str | None] = mapped_column(String(100))
+    monitoring_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_sync: Mapped[bool] = mapped_column(Boolean, default=False)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

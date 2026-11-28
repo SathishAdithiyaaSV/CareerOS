@@ -19,7 +19,7 @@ from app.integrations.gemini.job_requirements import extract_requirements
 from app.integrations.gemini.job_requirements import description_text
 from app.integrations.local_embeddings import MODEL_KEY, embed_texts
 from app.integrations.gemini.project_profile import extract_project_suggestions
-from app.integrations.gmail.client import GmailClient, InvalidCredential
+from app.integrations.gmail.client import GmailClient, HistoryExpired, InvalidCredential
 
 
 @celery_app.task(name="careeros.discover_jobs")
@@ -305,15 +305,19 @@ def sync_gmail_task(run_id: str) -> None:
         if run is None or run.status != "PENDING":
             return
         client = None
+        attempted_history = None
+        attempted_credential = None
         try:
             checkpoint(db, run)
             account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
             if not account or not account.active:
                 raise ValueError("Gmail is not connected")
+            attempted_history = account.history_id
+            attempted_credential = account.encrypted_refresh_token
             refresh = Fernet(get_settings().token_encryption_key.encode()).decrypt(account.encrypted_refresh_token.encode()).decode()
             client = GmailClient(refresh)
             run.started_at, run.current_node = datetime.now(UTC), "gmail_metadata_sync"
-            messages, history_id, resync = client.fetch_changes(account.history_id, on_step=lambda: checkpoint(db, run))
+            messages, history_id, started_at, baseline_created = client.fetch_changes(account.history_id, account.monitoring_started_at, on_step=lambda: checkpoint(db, run))
             checkpoint(db, run, lock=True)
             added = 0
             for message in messages:
@@ -322,19 +326,28 @@ def sync_gmail_task(run_id: str) -> None:
                     received_at=message.received_at, classification="UNCERTAIN").on_conflict_do_nothing(index_elements=[EmailMessage.email_account_id, EmailMessage.provider_message_id]).returning(EmailMessage.id)
                 if db.execute(statement).scalar_one_or_none() is not None:
                     added += 1
-            account.history_id, account.last_sync_at = history_id, datetime.now(UTC)
+            account.history_id, account.monitoring_started_at, account.last_sync_at = history_id, started_at, datetime.now(UTC)
             run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
-            run.output = {"messages_added": added, "full_resync": resync, "review_required": True}
+            run.output = {"messages_added": added, "baseline_created": baseline_created, "review_required": True}
             db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="gmail_metadata_synced", payload=run.output))
-            db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="gmail.synced", resource_type="email_account", resource_id=str(account.id), details={"messages_added": added, "full_resync": resync}))
+            db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="gmail.synced", resource_type="email_account", resource_id=str(account.id), details={"messages_added": added, "baseline_created": baseline_created}))
             db.commit()
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
+        except HistoryExpired:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
+            if account and account.history_id == attempted_history and account.encrypted_refresh_token == attempted_credential:
+                account.auto_sync = False
+            run.status, run.completed_at = "FAILED", datetime.now(UTC)
+            run.error = "Gmail history expired; start from now to resume. Messages in the gap will not be imported."
+            db.commit()
         except InvalidCredential:
             db.rollback()
             run = db.get(AgentRun, UUID(run_id))
             account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
-            if account:
+            if account and account.encrypted_refresh_token == attempted_credential:
                 account.active, account.auto_sync = False, False
             run.status, run.completed_at = "FAILED", datetime.now(UTC)
             run.error = "Gmail authorization expired or was revoked; reconnect to continue"

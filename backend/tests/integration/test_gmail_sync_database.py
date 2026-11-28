@@ -1,4 +1,5 @@
 import os
+from datetime import UTC, datetime
 from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.models import AgentRun, EmailAccount, EmailMessage, MonitoringControl, User
 from app.db.session import engine
-from app.integrations.gmail.client import MessageMetadata
+from app.integrations.gmail.client import HistoryExpired, MessageMetadata
 from app.workers import tasks
 
 pytestmark = pytest.mark.skipif(os.getenv("CAREEROS_INTEGRATION_TESTS") != "1", reason="requires migrated local PostgreSQL")
@@ -21,9 +22,9 @@ def test_gmail_sync_deduplicates_and_commits_checkpoint(monkeypatch):
     class FakeGmail:
         def __init__(self, refresh):
             assert refresh == "refresh"
-        def fetch_changes(self, checkpoint, on_step):
+        def fetch_changes(self, checkpoint, started_at, on_step):
             on_step()
-            return [MessageMetadata("abc123", "thread", "sender@example.com", "Interview", None)], "101", False
+            return [MessageMetadata("abc123", "thread", "sender@example.com", "Interview", None)], "101", started_at, False
         def close(self):
             pass
     monkeypatch.setattr(tasks, "GmailClient", FakeGmail)
@@ -34,7 +35,7 @@ def test_gmail_sync_deduplicates_and_commits_checkpoint(monkeypatch):
             session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
             session.flush()
             session.add(MonitoringControl(user_id=user_id, enabled=True))
-            session.add(EmailAccount(id=account_id, user_id=user_id, email="demo@example.com", encrypted_refresh_token=Fernet(key).encrypt(b"refresh").decode(), active=True, auto_sync=False, history_id="100"))
+            session.add(EmailAccount(id=account_id, user_id=user_id, email="demo@example.com", encrypted_refresh_token=Fernet(key).encrypt(b"refresh").decode(), active=True, auto_sync=False, history_id="100", monitoring_started_at=datetime(2023, 1, 1, tzinfo=UTC)))
             session.add(AgentRun(id=run_id, user_id=user_id, workflow_type="gmail_sync", status="PENDING", input={}))
             session.flush()
             monkeypatch.setattr(tasks, "SessionLocal", lambda: Session(bind=connection, join_transaction_mode="create_savepoint"))
@@ -45,6 +46,41 @@ def test_gmail_sync_deduplicates_and_commits_checkpoint(monkeypatch):
             messages = session.scalars(select(EmailMessage).where(EmailMessage.email_account_id == account_id)).all()
             assert len(messages) == 1 and messages[0].classification == "UNCERTAIN"
             assert session.get(AgentRun, run_id).output["messages_added"] == 1
+        finally:
+            session.close()
+            transaction.rollback()
+
+
+def test_expired_checkpoint_stops_automatic_sync_without_importing_history(monkeypatch):
+    user_id, account_id, run_id = uuid4(), uuid4(), uuid4()
+    key = Fernet.generate_key()
+    monkeypatch.setattr(tasks, "get_settings", lambda: get_settings().model_copy(update={"token_encryption_key": key.decode()}))
+    class ExpiredGmail:
+        def __init__(self, refresh):
+            pass
+        def fetch_changes(self, checkpoint, started_at, on_step):
+            raise HistoryExpired("expired")
+        def close(self):
+            pass
+    monkeypatch.setattr(tasks, "GmailClient", ExpiredGmail)
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        session = Session(bind=connection, join_transaction_mode="create_savepoint")
+        try:
+            session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
+            session.flush()
+            session.add(MonitoringControl(user_id=user_id, enabled=True))
+            session.add(EmailAccount(id=account_id, user_id=user_id, email="demo@example.com", encrypted_refresh_token=Fernet(key).encrypt(b"refresh").decode(), active=True, auto_sync=True, history_id="100", monitoring_started_at=datetime(2023, 1, 1, tzinfo=UTC)))
+            session.add(AgentRun(id=run_id, user_id=user_id, workflow_type="gmail_sync", status="PENDING", input={}))
+            session.flush()
+            monkeypatch.setattr(tasks, "SessionLocal", lambda: Session(bind=connection, join_transaction_mode="create_savepoint"))
+            tasks.sync_gmail_task.run(str(run_id))
+            session.expire_all()
+            account = session.get(EmailAccount, account_id)
+            run = session.get(AgentRun, run_id)
+            assert not account.auto_sync and account.history_id == "100"
+            assert run.status == "FAILED" and "start from now" in run.error
+            assert not session.scalars(select(EmailMessage).where(EmailMessage.email_account_id == account_id)).all()
         finally:
             session.close()
             transaction.rollback()

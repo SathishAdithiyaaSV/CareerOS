@@ -64,7 +64,7 @@ class GmailClient:
         page = None
         for _ in range(10):
             on_step()
-            params = {"startHistoryId": start, "historyTypes": "messageAdded", "maxResults": 100}
+            params = {"startHistoryId": start, "historyTypes": "messageAdded", "labelId": "INBOX", "maxResults": 100}
             if page:
                 params["pageToken"] = page
             response = self._get("history", params)
@@ -80,31 +80,27 @@ class GmailClient:
             page = payload.get("nextPageToken")
             if not page:
                 checkpoint = payload.get("historyId")
-                if not isinstance(checkpoint, str):
+                if not isinstance(checkpoint, str) or not checkpoint.isdigit() or len(checkpoint) > 100:
                     raise GmailError("Gmail history checkpoint missing")
                 return ids, checkpoint
         raise GmailError("Gmail history exceeds the bounded sync limit")
 
-    def fetch_changes(self, history_id: str | None, on_step=lambda: None) -> tuple[list[MessageMetadata], str, bool]:
-        resync = history_id is None
-        ids: set[str] = set()
-        if history_id:
-            try:
-                ids, checkpoint = self._history(history_id, on_step)
-            except HistoryExpired:
-                resync = True
-        if resync:
+    def current_checkpoint(self) -> tuple[str, datetime]:
+        started_at = datetime.now(UTC)
+        started_at = started_at.replace(microsecond=(started_at.microsecond // 1000) * 1000)
+        profile = self._get("profile")
+        profile.raise_for_status()
+        baseline = profile.json().get("historyId")
+        if not isinstance(baseline, str) or not baseline.isdigit() or len(baseline) > 100:
+            raise GmailError("Gmail profile checkpoint missing")
+        return baseline, started_at
+
+    def fetch_changes(self, history_id: str | None, started_at: datetime | None, on_step=lambda: None) -> tuple[list[MessageMetadata], str, datetime, bool]:
+        if history_id is None or started_at is None:
             on_step()
-            profile = self._get("profile")
-            profile.raise_for_status()
-            baseline = profile.json().get("historyId")
-            if not isinstance(baseline, str):
-                raise GmailError("Gmail profile checkpoint missing")
-            listing = self._get("messages", {"maxResults": 100})
-            listing.raise_for_status()
-            ids.update(item["id"] for item in listing.json().get("messages", []) if isinstance(item.get("id"), str))
-            new_ids, checkpoint = self._history(baseline, on_step)
-            ids.update(new_ids)
+            baseline, baseline_time = self.current_checkpoint()
+            return [], baseline, baseline_time, True
+        ids, checkpoint = self._history(history_id, on_step)
         if len(ids) > 1000:
             raise GmailError("Gmail sync exceeds the bounded message limit")
         messages = []
@@ -112,16 +108,37 @@ class GmailClient:
             on_step()
             if not msg_id.isalnum() or len(msg_id) > 200:
                 raise GmailError("Invalid Gmail message identifier")
+            # Check labels and arrival time without requesting any headers.
+            response = self._get(f"messages/{msg_id}", {"format": "metadata", "fields": "id,labelIds,internalDate"})
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            preliminary = response.json()
+            labels = preliminary.get("labelIds", [])
+            if not isinstance(labels, list) or "INBOX" not in labels or "SENT" in labels or "DRAFT" in labels:
+                continue
+            try:
+                preliminary_received = datetime.fromtimestamp(int(preliminary.get("internalDate")) / 1000, UTC)
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            if preliminary_received < started_at:
+                continue
+            on_step()
             response = self._get(f"messages/{msg_id}", [("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "Subject")])
             if response.status_code == 404:
                 continue
             response.raise_for_status()
             payload = response.json()
+            labels = payload.get("labelIds", [])
+            if not isinstance(labels, list) or "INBOX" not in labels or "SENT" in labels or "DRAFT" in labels:
+                continue
             headers = {entry.get("name", "").casefold(): entry.get("value") for entry in payload.get("payload", {}).get("headers", []) if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
             sender, subject = headers.get("from"), headers.get("subject")
             try:
                 received = datetime.fromtimestamp(int(payload.get("internalDate")) / 1000, UTC)
             except (TypeError, ValueError, OverflowError, OSError):
                 received = None
+            if received is None or received < started_at:
+                continue
             messages.append(MessageMetadata(msg_id, payload.get("threadId"), sender[:500] if isinstance(sender, str) else None, subject[:1000] if isinstance(subject, str) else None, received))
-        return messages, checkpoint, resync
+        return messages, checkpoint, started_at, False

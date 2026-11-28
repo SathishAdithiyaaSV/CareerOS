@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.db.models import AgentRun, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, OAuthState
 from app.db.session import get_db
 from app.integrations.gmail.oauth import GmailError, authorization_url, exchange_code
+from app.integrations.gmail.client import GmailClient
 from app.services.monitoring import ensure_enabled
 from app.workers.tasks import sync_gmail_task
 from app.services.applications import transition
@@ -46,18 +47,21 @@ def callback(code: str, state: str, db: Session = Depends(get_db)):
     if user_id is None:
         raise HTTPException(400, "Invalid or expired OAuth state")
     settings = get_settings()
+    started_at = datetime.now(UTC)
+    started_at = started_at.replace(microsecond=(started_at.microsecond // 1000) * 1000)
     try:
-        refresh, email = exchange_code(settings.google_client_id, settings.google_client_secret, settings.google_redirect_uri, code)
+        refresh, email, history_id = exchange_code(settings.google_client_id, settings.google_client_secret, settings.google_redirect_uri, code)
     except GmailError:
         raise HTTPException(502, "Gmail authorization failed")
-    account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == user_id))
+    account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == user_id).with_for_update())
     if account and account.email.casefold() != email.casefold():
         raise HTTPException(409, "A different Gmail account is already associated with this user")
     encrypted = _cipher().encrypt(refresh.encode()).decode()
     if account is None:
-        db.add(EmailAccount(user_id=user_id, email=email, encrypted_refresh_token=encrypted, active=True))
+        db.add(EmailAccount(user_id=user_id, email=email, encrypted_refresh_token=encrypted, active=True, history_id=history_id, monitoring_started_at=started_at))
     else:
         account.encrypted_refresh_token, account.active = encrypted, True
+        account.history_id, account.monitoring_started_at = history_id, started_at
     db.add(AuditEvent(user_id=user_id, action="gmail.connected", resource_type="email_account", resource_id=None, details={}))
     db.commit()
     return HTMLResponse("<html><body><p>Gmail connected. You may close this window and return to CareerOS.</p></body></html>", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
@@ -114,6 +118,28 @@ def sync(user_id: UserId, db: Session = Depends(get_db)):
         db.commit()
         raise HTTPException(503, "Gmail queue unavailable")
     return {"run_id": str(run.id), "status": "PENDING"}
+
+
+@router.post("/api/v1/email/start-from-now")
+def start_from_now(user_id: UserId, db: Session = Depends(get_db)):
+    """Explicitly skip any unprocessed gap and resume from the current mailbox state."""
+    ensure_enabled(db, user_id)
+    account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == user_id).with_for_update())
+    if not account or not account.active:
+        raise HTTPException(409, "Connect Gmail first")
+    try:
+        refresh = _cipher().decrypt(account.encrypted_refresh_token.encode()).decode()
+        client = GmailClient(refresh)
+        try:
+            history_id, started_at = client.current_checkpoint()
+        finally:
+            client.close()
+    except Exception:
+        raise HTTPException(502, "Could not obtain a current Gmail checkpoint")
+    account.history_id, account.monitoring_started_at = history_id, started_at
+    db.add(AuditEvent(user_id=user_id, action="gmail.started_from_now", resource_type="email_account", resource_id=str(account.id), details={}))
+    db.commit()
+    return {"status": "started_from_now", "monitoring_started_at": started_at}
 
 
 @router.get("/api/v1/email/reviews")

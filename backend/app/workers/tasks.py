@@ -183,11 +183,11 @@ def extract_job_requirements_task(run_id: str) -> None:
                                    source_hash=source_hash, model=model, requirements=result.model_dump())
             db.add(record)
             db.flush()
-            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="requirements_extracted", payload={"model": model, "job_id": str(job.id), "count": len(result.requirements), "messages_ignored": ignored}))
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="requirements_extracted", payload={"model": model, "job_id": str(job.id), "count": len(result.requirements), "review_required": True}))
             run.status = "COMPLETED"
             run.current_node = "complete"
             run.completed_at = datetime.now(UTC)
-            run.output = {"extraction_id": str(record.id), "messages_ignored": ignored}
+            run.output = {"extraction_id": str(record.id), "review_required": True}
             db.commit()
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
@@ -287,8 +287,8 @@ def analyze_project_task(run_id: str) -> None:
             suggestions = extract_project_suggestions(repo.readme_text)
             checkpoint(db, run, lock=True)
             run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
-            run.output = {"repository_id": str(repo.id), "readme_sha": repo.readme_sha, "model": get_settings().gemini_model, "messages_ignored": ignored, "suggestions": suggestions.model_dump()["facts"]}
-            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="project_suggestions", payload={"repository_id": str(repo.id), "count": len(suggestions.facts), "messages_ignored": ignored, "model": get_settings().gemini_model}))
+            run.output = {"repository_id": str(repo.id), "readme_sha": repo.readme_sha, "model": get_settings().gemini_model, "review_required": True, "suggestions": suggestions.model_dump()["facts"]}
+            db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="project_suggestions", payload={"repository_id": str(repo.id), "count": len(suggestions.facts), "review_required": True, "model": get_settings().gemini_model}))
             db.commit()
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))

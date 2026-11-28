@@ -1,4 +1,3 @@
-from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from unittest.mock import MagicMock
 
@@ -8,7 +7,7 @@ from app.workers import tasks
 def test_recovery_republishes_pending_run_ids(monkeypatch):
     run_id = uuid4()
     db = MagicMock()
-    db.scalars.return_value = iter([run_id])
+    db.execute.return_value = [(run_id, "job_discovery")]
     session = MagicMock()
     session.__enter__.return_value = db
     monkeypatch.setattr(tasks, "SessionLocal", lambda: session)

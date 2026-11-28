@@ -14,7 +14,7 @@ CareerOS will not submit job applications, send email, or modify GitHub reposito
 
 The deterministic email matching component sends conflicting or close candidates to review. It accepts only previously verified thread links and domains as trusted input. It is not yet connected to Gmail, a review queue, or application updates.
 
-The resume compiler accepts structured content through the fixed renderer only, validates bullets against approved exact evidence, and runs in a network-disabled container with shell escape disabled, a read-only root, dropped capabilities, resource limits, and a temporary working directory. It is not yet connected to an API or persistent resume store. Docker daemon access is privileged and must remain restricted to trusted local operators.
+The resume compiler accepts structured content through the fixed renderer only, validates bullets against approved exact evidence, and runs in a network-disabled container with shell escape disabled, a read-only root, dropped capabilities, resource limits, and a temporary working directory. Resume generation loads the user's saved project evidence and stores immutable versions. Docker daemon access is privileged and must remain restricted to trusted local operators. Generated PDFs and source are stored in PostgreSQL and are accessible only to the owning authenticated user.
 
 ## Kill switch and observability
 

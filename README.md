@@ -12,6 +12,7 @@ CareerOS is an auditable career-management agent that prepares evidence-backed j
 - Application tracking with validated transitions, explicit confirmation for applied status, and a history of events.
 - Authenticated run history and per-run source events.
 - User-scoped project records with explicitly user-confirmed evidence.
+- Queued LaTeX/PDF generation from selected projects' confirmed evidence, with immutable versions and authenticated downloads.
 - Deterministic evaluation of user-supplied graduation-year constraints and profile skill overlap; incomplete evidence remains unknown.
 
 ## Architecture
@@ -41,6 +42,6 @@ CareerOS may prepare job matches and resume drafts after authorized data access.
 
 ## Current limitations
 
-The dashboard supports login, profile editing, Greenhouse discovery, application tracking, and run summaries. OAuth connections, scheduled monitoring, automated requirements extraction, project retrieval, and the resume generation API are not implemented yet. A local containerized compiler exists but is not yet connected to the API or stored resume versions. Discovery needs board tokens supplied by the user and never calls an ATS application-submission endpoint. The scheduler periodically republishes old pending discovery runs to recover a missed API-to-broker handoff; it must be running for recovery.
+The dashboard supports login, profile editing, Greenhouse discovery, application tracking, and run summaries. OAuth connections, scheduled monitoring, automated requirements extraction, and semantic project retrieval are not implemented yet. The resume API compiles exact, user-confirmed project evidence; it does not yet tailor content with an LLM or expose resume generation in the dashboard. Discovery needs board tokens supplied by the user and never calls an ATS application-submission endpoint. The scheduler periodically republishes old pending discovery and resume runs to recover a missed API-to-broker handoff; it must be running for recovery.
 
 The initial email classifier candidate is published as ONNX artifacts, without the PyTorch weights needed by the brief's initial Transformers/PyTorch runtime. No classifier inference or calibrated threshold is implemented yet; email classification defaults to uncertain. See the [model card](https://huggingface.co/mattohan/job-tracker-email-classifier).

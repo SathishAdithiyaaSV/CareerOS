@@ -11,7 +11,7 @@ class GreenhouseDiscoveryRequest(BaseModel):
 class DiscoveryResponse(BaseModel):
     run_id: UUID
     status: str
-    created: int
+    processed: int
     failed_boards: list[str]
 
 

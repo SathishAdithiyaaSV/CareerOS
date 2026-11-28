@@ -1,4 +1,5 @@
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from html import unescape
@@ -39,7 +40,7 @@ class GreenhouseClient:
             self.client.close()
 
     def list_jobs(self, board_token: str) -> list[NormalizedJob]:
-        if not board_token or "/" in board_token:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", board_token):
             raise GreenhouseError("Invalid Greenhouse board token")
         try:
             response = self.client.get(f"{self.base_url}/{board_token}/jobs", params={"content": "true"})
@@ -63,13 +64,16 @@ class GreenhouseClient:
             description = None
         location = record.get("location") or {}
         location_name = location.get("name") if isinstance(location, dict) else None
-        updated_at = record.get("updated_at")
+        # Greenhouse's updated_at is not a posting date.
+        created_at = record.get("first_published")
         posted_at = None
-        if isinstance(updated_at, str):
+        if isinstance(created_at, str):
             try:
-                posted_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                posted_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
             except ValueError:
                 pass
+        if not isinstance(location_name, str):
+            location_name = None
         company = board_token
         content_hash = hashlib.sha256(
             "\n".join([title, description or "", location_name or "", url]).encode()

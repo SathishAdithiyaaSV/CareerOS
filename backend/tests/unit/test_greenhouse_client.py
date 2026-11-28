@@ -29,6 +29,7 @@ def test_normalizes_documented_public_job_feed() -> None:
     assert jobs[0].external_id == "42"
     assert jobs[0].description == "Build & operate services"
     assert jobs[0].location == "Remote"
+    assert jobs[0].posted_at is None
 
 
 def test_rejects_malformed_job_record() -> None:

@@ -1,27 +1,22 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.db.models import AgentRun, AgentRunEvent, Job
 from app.integrations.greenhouse.client import GreenhouseClient, NormalizedJob
 
 
-def _upsert_job(db: Session, job: NormalizedJob) -> bool:
-    existing = db.scalar(select(Job).where(Job.source == job.source, Job.external_id == job.external_id))
-    if existing is None:
-        db.add(Job(**job.__dict__, active=True))
-        return True
-    existing.company = job.company
-    existing.title = job.title
-    existing.description = job.description
-    existing.location = job.location
-    existing.employment_type = job.employment_type
-    existing.application_url = job.application_url
-    existing.posted_at = job.posted_at
-    existing.content_hash = job.content_hash
-    existing.active = True
-    return False
+def _upsert_job(db: Session, job: NormalizedJob) -> None:
+    statement = insert(Job).values(**job.__dict__, active=True)
+    statement = statement.on_conflict_do_update(
+        index_elements=[Job.source, Job.external_id],
+        set_={name: getattr(statement.excluded, name) for name in (
+            "company", "title", "description", "location", "employment_type",
+            "application_url", "posted_at", "content_hash", "active",
+        )},
+    )
+    db.execute(statement)
 
 
 def discover_greenhouse_boards(db: Session, user_id: UUID, board_tokens: list[str]) -> AgentRun:
@@ -35,15 +30,17 @@ def discover_greenhouse_boards(db: Session, user_id: UUID, board_tokens: list[st
         for sequence, token in enumerate(board_tokens, start=1):
             try:
                 jobs = client.list_jobs(token)
-                created = sum(_upsert_job(db, job) for job in jobs)
-                discovered += created
-                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_completed", payload={"source": "greenhouse", "board": token, "received": len(jobs), "created": created}))
+                with db.begin_nested():
+                    for job in jobs:
+                        _upsert_job(db, job)
+                discovered += len(jobs)
+                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_completed", payload={"source": "greenhouse", "board": token, "received": len(jobs)}))
             except Exception as error:
                 failures.append(token)
                 db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_failed", payload={"source": "greenhouse", "board": token, "error": str(error)[:300]}))
         run.status = "COMPLETED" if not failures else "COMPLETED_WITH_ERRORS"
         run.current_node = "complete"
-        run.output = {"created": discovered, "failed_boards": failures}
+        run.output = {"processed": discovered, "failed_boards": failures}
     finally:
         client.close()
     db.commit()

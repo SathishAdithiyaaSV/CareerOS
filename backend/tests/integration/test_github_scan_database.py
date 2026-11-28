@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.models import AgentRun, AgentRunEvent, GitHubConnection, Repository, User
+from app.db.models import AgentRun, AgentRunEvent, GitHubConnection, MonitoringControl, Repository, User
 from app.db.session import engine
 from app.integrations.github.client import RepositoryEvidence, RepositorySummary
 from app.workers import tasks
@@ -38,6 +38,7 @@ def test_scan_keeps_successful_repository_when_one_fails(monkeypatch):
         try:
             session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
             session.flush()
+            session.add(MonitoringControl(user_id=user_id, enabled=True))
             session.add(GitHubConnection(user_id=user_id, github_user_id=7, login="alice", encrypted_token=Fernet(key).encrypt(b"test-token").decode()))
             session.add(AgentRun(id=run_id, user_id=user_id, workflow_type="github_scan", status="PENDING", input={}))
             session.flush()

@@ -14,6 +14,7 @@ CareerOS is an auditable career-management agent that prepares evidence-backed j
 - User-scoped project records with explicitly user-confirmed evidence.
 - Queued GitHub scans of up to 30 owned public non-fork, non-archived repositories, retaining bounded README text and revision references.
 - Queued LaTeX/PDF generation from selected projects' confirmed evidence, with immutable versions and authenticated downloads.
+- A per-user stop switch for queued and in-flight supported workflows, with cooperative cancellation acknowledgements.
 - Deterministic evaluation of user-supplied graduation-year constraints and profile skill overlap; incomplete evidence remains unknown.
 
 ## Architecture

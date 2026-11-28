@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, select
 
-from app.db.models import AgentRun, AgentRunEvent, Job, User
+from app.db.models import AgentRun, AgentRunEvent, Job, MonitoringControl, User
 from app.db.session import SessionLocal
 from app.integrations.greenhouse.client import NormalizedJob
 from app.workers.tasks import discover_jobs_task
@@ -24,6 +24,7 @@ def test_repeated_delivery_preserves_single_job_and_event(monkeypatch):
     with SessionLocal() as db:
         db.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="unused"))
         db.flush()
+        db.add(MonitoringControl(user_id=user_id, enabled=True))
         db.add(AgentRun(id=run_id, user_id=user_id, workflow_type="job_discovery", status="PENDING", input={"board_tokens": ["test"]}))
         db.commit()
     try:
@@ -38,5 +39,6 @@ def test_repeated_delivery_preserves_single_job_and_event(monkeypatch):
             db.execute(delete(AgentRunEvent).where(AgentRunEvent.agent_run_id == run_id))
             db.execute(delete(AgentRun).where(AgentRun.id == run_id))
             db.execute(delete(Job).where(Job.external_id == external_id))
+            db.execute(delete(MonitoringControl).where(MonitoringControl.user_id == user_id))
             db.execute(delete(User).where(User.id == user_id))
             db.commit()

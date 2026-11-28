@@ -4,7 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token, hash_password, verify_password
-from app.db.models import User, UserProfile
+from app.db.models import MonitoringControl, User, UserProfile
 from app.db.session import get_db
 from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse
 
@@ -18,6 +18,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenRe
     try:
         db.flush()
         db.add(UserProfile(user_id=user.id))
+        db.add(MonitoringControl(user_id=user.id, enabled=True))
         db.commit()
     except IntegrityError:
         db.rollback()

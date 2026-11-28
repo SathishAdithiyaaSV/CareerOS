@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.schemas.jobs import DiscoveryResponse, GreenhouseDiscoveryRequest, JobResponse
 from app.workers.tasks import discover_jobs_task
 from app.services.matching import MatchResult, Requirements, evaluate
+from app.services.monitoring import ensure_enabled
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 CurrentUserId = Annotated[UUID, Depends(get_current_user_id)]
@@ -18,6 +19,7 @@ CurrentUserId = Annotated[UUID, Depends(get_current_user_id)]
 
 @router.post("/discover", response_model=DiscoveryResponse, status_code=202)
 def discover_jobs(payload: GreenhouseDiscoveryRequest, user_id: CurrentUserId, db: Session = Depends(get_db)) -> DiscoveryResponse:
+    ensure_enabled(db, user_id)
     run = AgentRun(user_id=user_id, workflow_type="job_discovery", status="PENDING", input={"board_tokens": payload.board_tokens})
     db.add(run)
     db.commit()

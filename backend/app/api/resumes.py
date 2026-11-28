@@ -11,6 +11,7 @@ from app.api.deps import get_current_user_id
 from app.db.models import AgentRun, Job, Project, ResumeVersion
 from app.db.session import get_db
 from app.workers.tasks import generate_resume_task
+from app.services.monitoring import ensure_enabled
 
 router = APIRouter(prefix="/resumes", tags=["resumes"])
 UserId = Annotated[UUID, Depends(get_current_user_id)]
@@ -42,6 +43,7 @@ def owned_resume(db: Session, user_id: UUID, resume_id: UUID) -> ResumeVersion:
 
 @router.post("/generate/{job_id}", response_model=QueuedResponse, status_code=202)
 def generate(job_id: UUID, payload: GenerateRequest, user_id: UserId, db: Session = Depends(get_db)):
+    ensure_enabled(db, user_id)
     if db.get(Job, job_id) is None:
         raise HTTPException(404, "Job not found")
     ids = list(dict.fromkeys(payload.project_ids))

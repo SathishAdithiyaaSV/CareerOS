@@ -11,6 +11,7 @@ from app.api.deps import get_current_user_id
 from app.db.models import AgentRun, AuditEvent, GitHubConnection, Project, ProjectEvidence, Repository
 from app.db.session import get_db
 from app.workers.tasks import scan_github_task
+from app.services.monitoring import ensure_enabled
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 UserId = Annotated[UUID, Depends(get_current_user_id)]
@@ -59,6 +60,7 @@ class RepositoryResponse(BaseModel):
 
 @router.post("/scan", status_code=202)
 def scan(user_id: UserId, db: Session = Depends(get_db)):
+    ensure_enabled(db, user_id)
     if not db.get(GitHubConnection, user_id):
         raise HTTPException(409, "Connect GitHub before scanning")
     run = AgentRun(user_id=user_id, workflow_type="github_scan", status="PENDING", input={})

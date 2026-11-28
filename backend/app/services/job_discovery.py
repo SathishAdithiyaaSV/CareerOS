@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import AgentRun, AgentRunEvent, Job
 from app.integrations.greenhouse.client import GreenhouseClient, NormalizedJob
+from app.services.monitoring import checkpoint
 
 
 def _upsert_job(db: Session, job: NormalizedJob) -> None:
@@ -29,6 +30,7 @@ def discover_greenhouse_boards(db: Session, run: AgentRun, board_tokens: list[st
     failures: list[str] = []
     try:
         for sequence, token in enumerate(board_tokens, start=1):
+            checkpoint(db, run)
             try:
                 jobs = client.list_jobs(token)
                 with db.begin_nested():
@@ -43,6 +45,7 @@ def discover_greenhouse_boards(db: Session, run: AgentRun, board_tokens: list[st
         run.current_node = "complete"
         run.completed_at = datetime.now(UTC)
         run.output = {"processed": discovered, "failed_boards": failures}
+        checkpoint(db, run, lock=True)
     finally:
         client.close()
     db.commit()

@@ -22,6 +22,7 @@ Application status changes use the transition table in `services/applications.py
 
 Every future workflow will have a persisted run, ordered sanitized events, cancellation checkpoints, bounded retries, and a terminal status. LLMs may return validated structured data but never directly execute authoritative actions.
 
-Job discovery is queued to a Celery worker. The worker locks the run row, ignores completed deliveries, and commits job upserts and run events together. Celery Beat republishes old pending runs to recover a missed API-to-broker handoff. Periodic source monitoring and cancellation are not yet implemented.
+Job discovery is queued to a Celery worker. The worker locks the run row, ignores completed deliveries, and commits job upserts and run events together. Celery Beat republishes old pending runs to recover a missed API-to-broker handoff. Periodic source monitoring is not yet implemented.
+The per-user monitoring switch blocks new runs. Workers cooperatively check for a stop and acquire a control-row lock before committing; cancelled work rolls back and records a cancellation acknowledgement. In-flight external calls can finish before the checkpoint.
 
 The proposed `mattohan/job-tracker-email-classifier` model card lists ONNX weights only, a genuine blocker for the specified initial PyTorch inference path. The application has not silently substituted a runtime. Classification is uncertain unless a valid result and a separately evaluated threshold are supplied; Gmail ingestion and model inference remain unimplemented.

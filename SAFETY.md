@@ -20,4 +20,4 @@ The resume compiler accepts structured content through the fixed renderer only, 
 
 ## Kill switch and observability
 
-The worker-based kill switch is not implemented yet. Before scheduled work is added, every workflow will check cancellation between nodes and before writes. Run events will contain references and redacted decisions, not raw private content or tokens.
+The per-user kill switch blocks new discovery, GitHub scans, and resume generation. Workers check the control between supported workflow steps and lock it before committing results. On cancellation, uncommitted work is rolled back and the worker records an acknowledgement. Re-enabling does not revive runs requested before the stop. A network request or compiler already in progress may finish before its next checkpoint; the API reports pending runs rather than claiming they have stopped. The scheduler is still limited to pending-run recovery, not periodic monitoring. Run events contain references and redacted decisions, not raw private content or tokens.

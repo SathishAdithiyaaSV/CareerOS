@@ -31,6 +31,13 @@ class UserProfile(Base):
     )
 
 
+class MonitoringControl(Base):
+    __tablename__ = "monitoring_controls"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class UserSkill(UUIDTimestampMixin, Base):
     __tablename__ = "user_skills"
 

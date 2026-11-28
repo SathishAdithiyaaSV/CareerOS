@@ -14,6 +14,7 @@ from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
 from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
 from app.integrations.github.client import GitHubClient
+from app.services.monitoring import WorkCancelled, acknowledge_cancellation, checkpoint
 
 
 @celery_app.task(name="careeros.discover_jobs")
@@ -23,7 +24,10 @@ def discover_jobs_task(run_id: str) -> None:
         if run is None or run.status != "PENDING":
             return
         try:
+            checkpoint(db, run)
             discover_greenhouse_boards(db, run, run.input["board_tokens"])
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
         except Exception:
             db.rollback()
             run = db.get(AgentRun, UUID(run_id))
@@ -40,6 +44,7 @@ def generate_resume_task(run_id: str) -> None:
         if run is None or run.status != "PENDING":
             return
         try:
+            checkpoint(db, run)
             run.started_at = datetime.now(UTC)
             run.current_node = "compile_resume"
             user = db.scalar(select(User).where(User.id == run.user_id).with_for_update())
@@ -62,6 +67,7 @@ def generate_resume_task(run_id: str) -> None:
                 resume_projects.append(ResumeProject(title=project.title, bullets=[ResumeBullet(text=fact.text, evidence_refs=[str(fact.id)]) for fact in facts]))
             content = ResumeContent(name=user.name, projects=resume_projects)
             tex, pdf = compile_resume(content, approved)
+            checkpoint(db, run, lock=True)
             version = (db.scalar(select(func.max(ResumeVersion.version)).where(ResumeVersion.user_id == user.id, ResumeVersion.job_id == job_id)) or 0) + 1
             resume = ResumeVersion(user_id=user.id, job_id=job_id, version=version, tex=tex, pdf=pdf, checksum=hashlib.sha256(pdf).hexdigest(), content=content.model_dump())
             db.add(resume)
@@ -73,6 +79,8 @@ def generate_resume_task(run_id: str) -> None:
             run.completed_at = datetime.now(UTC)
             run.output = {"resume_id": str(resume.id), "version": version}
             db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
         except Exception as error:
             db.rollback()
             run = db.get(AgentRun, UUID(run_id))
@@ -92,6 +100,7 @@ def scan_github_task(run_id: str) -> None:
             return
         client = None
         try:
+            checkpoint(db, run)
             connection = db.scalar(select(GitHubConnection).where(GitHubConnection.user_id == run.user_id).with_for_update())
             if not connection:
                 raise ValueError("GitHub is not connected")
@@ -102,6 +111,7 @@ def scan_github_task(run_id: str) -> None:
             run.current_node = "scan_repositories"
             succeeded = failed = 0
             for sequence, repository in enumerate(repositories, start=1):
+                checkpoint(db, run)
                 try:
                     evidence = client.fetch_evidence(repository.owner, repository.name)
                     if evidence.full_name.casefold() != f"{repository.owner}/{repository.name}".casefold():
@@ -125,8 +135,11 @@ def scan_github_task(run_id: str) -> None:
             run.completed_at = datetime.now(UTC)
             run.current_node = "complete"
             run.output = {"scanned": succeeded, "failed": failed, "truncated": truncated}
+            checkpoint(db, run, lock=True)
             db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="github.scan_completed", resource_type="github_connection", resource_id=None, details=run.output))
             db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
         except Exception:
             db.rollback()
             run = db.get(AgentRun, UUID(run_id))

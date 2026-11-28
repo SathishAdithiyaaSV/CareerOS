@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import AgentRun, Job, Project, ProjectEvidence, ResumeVersion, User
+from app.db.models import AgentRun, Job, MonitoringControl, Project, ProjectEvidence, ResumeVersion, User
 from app.db.session import engine
 from app.workers import tasks
 
@@ -21,6 +21,7 @@ def test_resume_generation_creates_version_from_saved_evidence(monkeypatch):
             session.add(User(id=user_id, email=f"{user_id}@example.com", name="Demo Candidate", password_hash="unused"))
             session.add(Job(id=job_id, source="test", external_id=str(job_id), company="Test", title="Role", application_url="https://example.com", content_hash="0" * 64, active=True))
             session.flush()
+            session.add(MonitoringControl(user_id=user_id, enabled=True))
             session.add(Project(id=project_id, user_id=user_id, title="Project"))
             session.flush()
             session.add(ProjectEvidence(id=evidence_id, project_id=project_id, text="Built a service", source="user_confirmed"))

@@ -9,7 +9,7 @@ from cryptography.fernet import Fernet
 from app.core.config import get_settings
 from app.db.models import AgentRun, AgentRunEvent, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
-from app.services.skill_matching import DRAFT_FORMAT, rank_projects
+from app.services.skill_matching import DRAFT_FORMAT, rank_projects, index_skills, project_source
 from app.services.job_discovery import discover_sources
 from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
@@ -110,12 +110,14 @@ def scan_github_task(run_id: str) -> None:
             connection = db.scalar(select(GitHubConnection).where(GitHubConnection.user_id == run.user_id).with_for_update())
             if not connection:
                 raise ValueError("GitHub is not connected")
+            if (run.input or {}).get("github_user_id", connection.github_user_id) != connection.github_user_id:
+                raise WorkCancelled()
             token = Fernet(get_settings().token_encryption_key.encode()).decrypt(connection.encrypted_token.encode()).decode()
             client = GitHubClient(token=token)
             repositories, truncated = client.list_owned_public_repositories(connection.github_user_id)
             run.started_at = datetime.now(UTC)
             run.current_node = "scan_repositories"
-            succeeded = failed = 0
+            succeeded = failed = indexed = index_failed = 0
             for sequence, repository in enumerate(repositories, start=1):
                 checkpoint(db, run)
                 try:
@@ -134,16 +136,31 @@ def scan_github_task(run_id: str) -> None:
                             title=repository.name[:200], description=evidence.description)
                         db.execute(project_statement.on_conflict_do_nothing(index_elements=[Project.repository_id]))
                     succeeded += 1
-                    event_type = "repository_scanned"
+                    # Keep the fetched repository even if Gemini is temporarily unavailable.
+                    checkpoint(db, run)
+                    try:
+                        with db.begin_nested():
+                            project = db.scalar(select(Project).where(Project.repository_id == repository_id,
+                                                                      Project.user_id == run.user_id))
+                            repo = db.get(Repository, repository_id, populate_existing=True)
+                            source = project_source(db, project, repo)
+                            index_skills(db, "project", project.id, source, embed_texts)
+                        indexed += 1
+                        event_type = "repository_skills_indexed"
+                    except Exception:
+                        index_failed += 1
+                        event_type = "repository_skill_index_failed"
+                except WorkCancelled:
+                    raise
                 except Exception:
                     failed += 1
                     event_type = "repository_failed"
                 db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type=event_type,
                                      payload={"github_repo_id": repository.github_id}))
-            run.status = "COMPLETED_WITH_ERRORS" if failed else "COMPLETED"
+            run.status = "COMPLETED_WITH_ERRORS" if failed or index_failed else "COMPLETED"
             run.completed_at = datetime.now(UTC)
             run.current_node = "complete"
-            run.output = {"scanned": succeeded, "failed": failed, "truncated": truncated}
+            run.output = {"scanned": succeeded, "failed": failed, "indexed": indexed, "index_failed": index_failed, "truncated": truncated}
             checkpoint(db, run, lock=True)
             db.add(AuditEvent(user_id=run.user_id, agent_run_id=run.id, action="github.scan_completed", resource_type="github_connection", resource_id=None, details=run.output))
             db.commit()

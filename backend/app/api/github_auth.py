@@ -8,12 +8,13 @@ from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
 from app.core.config import get_settings
-from app.db.models import AuditEvent, GitHubConnection, OAuthState
+from app.db.models import AgentRun, AuditEvent, GitHubConnection, MonitoringControl, OAuthState
+from app.workers.tasks import scan_github_task
 from app.db.session import get_db
 from app.integrations.github.oauth import OAuthError, authorization_url, exchange_code
 
@@ -77,11 +78,26 @@ def callback(code: str, state: str, db: Session = Depends(get_db)):
     except OAuthError:
         raise HTTPException(502, "GitHub authorization failed")
     encrypted = _cipher().encrypt(token.encode()).decode()
-    record = db.get(GitHubConnection, user_id)
+    record = db.get(GitHubConnection, user_id, with_for_update=True)
     if record is None:
         db.add(GitHubConnection(user_id=user_id, github_user_id=github_id, login=login, encrypted_token=encrypted))
     else:
         record.github_user_id, record.login, record.encrypted_token = github_id, login, encrypted
     db.add(AuditEvent(user_id=user_id, action="github.connected", resource_type="github_connection", resource_id=None, details={}))
+    enabled = db.scalar(select(MonitoringControl.enabled).where(MonitoringControl.user_id == user_id))
+    scan = None
+    if enabled:
+        scan = AgentRun(user_id=user_id, workflow_type="github_scan", status="PENDING",
+                        input={"trigger": "github_connect", "github_user_id": github_id})
+        db.add(scan)
     db.commit()
-    return HTMLResponse("<html><body><p>GitHub connected. You may close this window and return to CareerOS.</p></body></html>", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    message = "GitHub connected. Monitoring is paused."
+    if scan:
+        message = "GitHub connected. Repository sync and skill indexing are queued."
+        try:
+            scan_github_task.delay(str(scan.id))
+        except Exception:
+            # The recovery scheduler republishes committed pending runs.
+            message = "GitHub connected. Repository sync is pending worker queue recovery."
+    return HTMLResponse(f"<html><body><p>{message} Return to Projects to see the result.</p></body></html>",
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})

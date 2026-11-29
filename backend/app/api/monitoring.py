@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.integrations.career_sources import CATALOG
 from app.api.deps import get_current_user_id
 from app.db.models import AgentRun, AuditEvent, MonitoringControl
 from app.db.session import get_db
@@ -23,7 +24,8 @@ class MonitoringResponse(BaseModel):
 
 
 class MonitoringUpdate(BaseModel):
-    job_boards: list[str] = Field(max_length=20)
+    catalog_enabled: bool | None = None
+    job_boards: list[str] = Field(default_factory=list, max_length=20)
     github_daily: bool
 
     @field_validator("job_boards")
@@ -48,7 +50,7 @@ def config(user_id: UserId, db: Session = Depends(get_db)):
 @router.patch("/config", response_model=MonitoringResponse)
 def configure(payload: MonitoringUpdate, user_id: UserId, db: Session = Depends(get_db)):
     control = db.scalar(select(MonitoringControl).where(MonitoringControl.user_id == user_id).with_for_update())
-    control.job_boards = payload.job_boards
+    control.job_boards = (list(CATALOG) if payload.catalog_enabled else []) if payload.catalog_enabled is not None else payload.job_boards
     control.github_daily = payload.github_daily
     db.add(AuditEvent(user_id=user_id, action="monitoring.configured", resource_type="monitoring", resource_id=None, details={"job_board_count": len(payload.job_boards), "github_daily": payload.github_daily}))
     db.commit()

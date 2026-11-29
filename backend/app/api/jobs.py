@@ -1,6 +1,13 @@
 from typing import Annotated
 from uuid import UUID
 
+import httpx
+from pydantic import BaseModel, Field
+from sqlalchemy.dialects.postgresql import insert
+from app.integrations.career_sources import import_link
+from app.services.job_discovery import upsert_job
+from app.db.models import Application, ApplicationEvent, AuditEvent
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,6 +38,35 @@ def discover_jobs(payload: GreenhouseDiscoveryRequest, user_id: CurrentUserId, d
         db.commit()
         raise HTTPException(503, "Job discovery queue unavailable")
     return DiscoveryResponse(run_id=run.id, status="PENDING")
+
+
+class JobLink(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+@router.post("/track-link")
+def track_link(payload: JobLink, user_id: CurrentUserId, db: Session = Depends(get_db)):
+    url = payload.url.strip()
+    job_id = db.scalar(select(Job.id).where(Job.application_url == url, Job.active.is_(True)).limit(1))
+    if job_id is None:
+        try:
+            job = import_link(url)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except (httpx.HTTPError, OSError, KeyError, TypeError) as error:
+            raise HTTPException(502, "Could not read this posting from the career site") from error
+        job_id = upsert_job(db, job)
+    statement = insert(Application).values(user_id=user_id, job_id=job_id, status="DISCOVERED")
+    app_id = db.scalar(statement.on_conflict_do_nothing(index_elements=[Application.user_id, Application.job_id])
+                       .returning(Application.id))
+    if app_id:
+        db.add(ApplicationEvent(application_id=app_id, new_status="DISCOVERED", source="user"))
+        db.add(AuditEvent(user_id=user_id, action="application.created", resource_type="application",
+                          resource_id=str(app_id), details={"source": "job_link"}))
+    else:
+        app_id = db.scalar(select(Application.id).where(Application.user_id == user_id, Application.job_id == job_id))
+    db.commit()
+    return {"application_id": app_id, "job_id": job_id}
 
 
 @router.get("", response_model=list[JobResponse])

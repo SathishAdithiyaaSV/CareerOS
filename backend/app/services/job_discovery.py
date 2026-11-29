@@ -7,9 +7,10 @@ from sqlalchemy.orm import Session
 from app.db.models import AgentRun, AgentRunEvent, Job
 from app.integrations.greenhouse.client import GreenhouseClient, NormalizedJob
 from app.services.monitoring import checkpoint
+from app.integrations.career_sources import list_source
 
 
-def _upsert_job(db: Session, job: NormalizedJob) -> None:
+def upsert_job(db: Session, job: NormalizedJob) -> UUID:
     statement = insert(Job).values(**job.__dict__, active=True)
     statement = statement.on_conflict_do_update(
         index_elements=[Job.source, Job.external_id],
@@ -18,10 +19,10 @@ def _upsert_job(db: Session, job: NormalizedJob) -> None:
             "application_url", "posted_at", "content_hash", "active",
         )},
     )
-    db.execute(statement)
+    return db.scalar(statement.returning(Job.id))
 
 
-def discover_greenhouse_boards(db: Session, run: AgentRun, board_tokens: list[str]) -> AgentRun:
+def discover_sources(db: Session, run: AgentRun, board_tokens: list[str]) -> AgentRun:
     run.status = "RUNNING"
     run.current_node = "fetch_sources"
     run.started_at = datetime.now(UTC)
@@ -32,15 +33,15 @@ def discover_greenhouse_boards(db: Session, run: AgentRun, board_tokens: list[st
         for sequence, token in enumerate(board_tokens, start=1):
             checkpoint(db, run)
             try:
-                jobs = client.list_jobs(token)
+                jobs = list_source(token, client)
                 with db.begin_nested():
                     for job in jobs:
-                        _upsert_job(db, job)
+                        upsert_job(db, job)
                 discovered += len(jobs)
-                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_completed", payload={"source": "greenhouse", "board": token, "received": len(jobs)}))
+                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_completed", payload={"source": token, "board": token, "received": len(jobs)}))
             except Exception as error:
                 failures.append(token)
-                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_failed", payload={"source": "greenhouse", "board": token, "error": str(error)[:300]}))
+                db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_failed", payload={"source": token, "board": token, "error": str(error)[:300]}))
         run.status = "COMPLETED" if not failures else "COMPLETED_WITH_ERRORS"
         run.current_node = "complete"
         run.completed_at = datetime.now(UTC)

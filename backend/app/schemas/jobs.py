@@ -3,9 +3,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.integrations.career_sources import CATALOG
+
 
 class GreenhouseDiscoveryRequest(BaseModel):
-    board_tokens: list[str] = Field(min_length=1, max_length=20)
+    board_tokens: list[str] = Field(default_factory=lambda: list(CATALOG), min_length=1, max_length=20)
 
 
 class DiscoveryResponse(BaseModel):

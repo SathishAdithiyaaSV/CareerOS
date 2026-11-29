@@ -9,7 +9,7 @@ from cryptography.fernet import Fernet
 from app.core.config import get_settings
 from app.db.models import AgentRun, AgentRunEvent, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
-from app.services.job_discovery import discover_greenhouse_boards
+from app.services.job_discovery import discover_sources
 from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
 from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
@@ -30,7 +30,7 @@ def discover_jobs_task(run_id: str) -> None:
             return
         try:
             checkpoint(db, run)
-            discover_greenhouse_boards(db, run, run.input["board_tokens"])
+            discover_sources(db, run, run.input["board_tokens"])
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
         except Exception:

@@ -12,7 +12,9 @@ from app.db.session import SessionLocal
 from app.services.skill_matching import DRAFT_FORMAT, rank_projects, index_skills, project_source
 from app.services.job_discovery import discover_sources
 from app.workers.celery_app import celery_app
-from app.resume.compiler import compile_resume
+from app.resume.compiler import compile_source
+from app.resume.tailored import render_tailored, profile_snapshot, profile_hash
+from app.resume.claim_validator import validate_claims
 from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
 from app.integrations.github.client import GitHubClient, GitHubAuthorizationExpired
 from app.services.monitoring import WorkCancelled, acknowledge_cancellation, checkpoint
@@ -72,7 +74,11 @@ def generate_resume_task(run_id: str) -> None:
                 approved.update({str(fact.id): fact.text for fact in facts})
                 resume_projects.append(ResumeProject(title=project.title, bullets=[ResumeBullet(text=fact.text, evidence_refs=[str(fact.id)]) for fact in facts]))
             content = ResumeContent(name=user.name, projects=resume_projects)
-            tex, pdf = compile_resume(content, approved)
+            errors = validate_claims(content, approved)
+            if errors:
+                raise ValueError("; ".join(errors))
+            tex = render_tailored(profile_snapshot(db, user), [p.model_dump() for p in content.projects])
+            pdf = compile_source(tex)
             checkpoint(db, run, lock=True)
             version = (db.scalar(select(func.max(ResumeVersion.version)).where(ResumeVersion.user_id == user.id, ResumeVersion.job_id == job_id)) or 0) + 1
             resume = ResumeVersion(user_id=user.id, job_id=job_id, version=version, tex=tex, pdf=pdf, checksum=hashlib.sha256(pdf).hexdigest(), content=content.model_dump())
@@ -449,7 +455,6 @@ def schedule_sources() -> int:
 def prepare_opportunity(run_id: str) -> None:
     from sqlalchemy import text
     from app.resume.compiler import compile_source, CompilationError
-    from app.resume.tailored import render_tailored
     from app.integrations.gemini.resume_bullets import draft_bullets
     from app.integrations.career_sources import import_link
     from app.integrations.career_pages import GOOGLE
@@ -508,7 +513,8 @@ def prepare_opportunity(run_id: str) -> None:
                 selected = draft_bullets(job.title, source, selected)
             stage("Compiling tailored résumé")
             user = db.get(User, run.user_id)
-            tex = render_tailored(user, selected)
+            snapshot = profile_snapshot(db, user)
+            tex = render_tailored(snapshot, selected)
             pdf = compile_source(tex)
             checkpoint(db, run, lock=True)
             db.refresh(user, with_for_update=True)
@@ -518,7 +524,7 @@ def prepare_opportunity(run_id: str) -> None:
                 checksum=hashlib.sha256(pdf).hexdigest(), content={"projects": selected, "requirements": requirements})
             db.add(resume)
             db.flush()
-            run.output = {"draft_format": DRAFT_FORMAT, "job_hash": job.content_hash,
+            run.output = {"draft_format": DRAFT_FORMAT, "profile_hash": profile_hash(snapshot), "job_hash": job.content_hash,
                           "skill_matches": [{"title": p["title"], "required": [m["required"] for m in p["matched_skills"]],
                                             "total": p["total_job_skills"]} for p in selected], "resume_id": str(resume.id), "projects": [p["title"] for p in selected]}
             run.status, run.current_node, run.completed_at = "COMPLETED", "Ready", datetime.now(UTC)

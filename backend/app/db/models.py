@@ -23,6 +23,7 @@ class UserProfile(Base):
     __tablename__ = "user_profiles"
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    resume_details: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     education: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     experience: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)

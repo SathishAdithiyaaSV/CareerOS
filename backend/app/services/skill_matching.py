@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
 from app.core.config import get_settings
-from app.db.models import IndexedSkill, Project, ProjectEvidence, Repository, SkillIndex
+from app.db.models import IndexedSkill, Project, ProjectEvidence, Repository, SkillIndex, UserProfile
 from app.integrations.gemini.skills import extract_skills
 from app.integrations.local_embeddings import MODEL_KEY
 
@@ -39,7 +39,14 @@ def index_skills(db, kind, source_id, source, encode):
 def project_source(db, project, repo):
     facts = db.scalars(select(ProjectEvidence.text).where(ProjectEvidence.project_id == project.id,
         ProjectEvidence.source == "user_confirmed").order_by(ProjectEvidence.id)).all()
-    return "\n".join(filter(None, [*(facts[:100]), project.description,
+    portfolio_facts = []
+    if repo:
+        profile = db.get(UserProfile, project.user_id)
+        url = f"https://github.com/{repo.full_name}".casefold()
+        for entry in (profile.resume_details if profile else {}).get("projects", []):
+            if entry.get("url", "").rstrip("/").casefold() == url:
+                portfolio_facts.extend(entry.get("bullets", []))
+    return "\n".join(filter(None, [*portfolio_facts, *(facts[:100]), project.description,
             repo.description if repo else None, repo.readme_text if repo else None]))[:60000]
 
 

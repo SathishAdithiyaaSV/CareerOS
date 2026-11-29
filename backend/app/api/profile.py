@@ -21,6 +21,7 @@ def _response(db: Session, user_id: UUID) -> ProfileResponse:
     return ProfileResponse(
         email=user.email,
         name=user.name,
+        resume_details=profile.resume_details,
         education=profile.education,
         experience=profile.experience,
         preferences=profile.preferences,
@@ -39,13 +40,13 @@ def update_profile(payload: ProfileUpdate, user_id: CurrentUserId, db: Session =
     profile = db.get(UserProfile, user_id)
     if "name" in payload.model_fields_set:
         db.get(User, user_id).name = payload.name
-    profile.education = payload.education
-    profile.experience = payload.experience
-    profile.preferences = payload.preferences
-    profile.graduation_year = payload.graduation_year
-    db.execute(delete(UserSkill).where(UserSkill.user_id == user_id))
-    db.add_all(
-        [UserSkill(user_id=user_id, **skill.model_dump()) for skill in payload.skills]
-    )
+    for key in ("education", "experience", "preferences", "graduation_year"):
+        if key in payload.model_fields_set:
+            setattr(profile, key, getattr(payload, key))
+    if "resume_details" in payload.model_fields_set:
+        profile.resume_details = payload.resume_details.model_dump()
+    if "skills" in payload.model_fields_set:
+        db.execute(delete(UserSkill).where(UserSkill.user_id == user_id))
+        db.add_all(UserSkill(user_id=user_id, **skill.model_dump()) for skill in payload.skills)
     db.commit()
     return _response(db, user_id)

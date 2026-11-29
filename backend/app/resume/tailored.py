@@ -1,9 +1,15 @@
 from pathlib import Path
 import unicodedata
+import hashlib
+import json
+from urllib.parse import urlsplit
+from sqlalchemy import select
+from app.db.models import UserProfile, UserSkill
+from app.schemas.profile import ResumeDetails
 from app.resume.latex_renderer import escape_latex
 
 TEMPLATE = Path(__file__).with_name("tailored.tex")
-PERSONAL = TEMPLATE.parents[3] / "data" / "resume-templates"
+
 
 
 def project_text(value):
@@ -15,19 +21,77 @@ def project_text(value):
     return escape_latex(" ".join(value.split()))
 
 
-def render_tailored(user, projects):
-    path = PERSONAL / f"{user.id}.tex"
-    template = (path if path.is_file() else TEMPLATE).read_text(encoding="utf8")
-    sections = []
+def profile_snapshot(db, user):
+    profile = db.get(UserProfile, user.id)
+    details = ResumeDetails.model_validate(profile.resume_details if profile else {}).model_dump()
+    if details["contact_email"] is None:
+        details["contact_email"] = user.email
+    education = (profile.education or {}).get("entries", []) if profile else []
+    skills = db.scalars(select(UserSkill).where(UserSkill.user_id == user.id).order_by(UserSkill.skill_name))
+    groups = {}
+    for skill in skills:
+        group = (skill.evidence or {}).get("resume_group") or "Skills"
+        groups.setdefault(group, []).append(skill.skill_name)
+    return {**details, "name": user.name or "", "education": education,
+            "experience": profile.experience if profile else [], "skill_groups": groups}
+
+
+def profile_hash(snapshot):
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def link(url, label):
+    if not url:
+        return ""
+    if urlsplit(url).scheme == "https":
+        return r"\href{" + escape_latex(url) + "}{" + escape_latex(label) + "}"
+    return escape_latex(url)
+
+
+def render_tailored(profile, projects):
+    esc = escape_latex
+    header = [r"\begin{center}", r"{\Huge\scshape " + esc(profile["name"]) + "}"]
+    if profile["headline"]:
+        header.append(r"\\ \small " + esc(profile["headline"]))
+    contacts = [esc(profile["phone"]), esc(profile["contact_email"] or ""),
+                link(profile["github_url"], "GitHub"), link(profile["linkedin_url"], "LinkedIn")]
+    if any(contacts):
+        header.append(r"\\ \small " + r" \quad ".join(filter(None, contacts)))
+    sections = [*header, r"\end{center}"]
+
+    def entries(label, rows):
+        if not rows:
+            return
+        sections.extend([r"\section{" + label + "}", r"\resumeSubHeadingListStart"])
+        for row in rows:
+            title = esc(row.get("title", ""))
+            if row.get("url"):
+                title += " $|$ " + link(row["url"], "Project")
+            fields = [title, esc(row.get("dates", "")), esc(row.get("subtitle", "")), esc(row.get("detail", ""))]
+            sections.append(r"\resumeSubheading" + "".join("{"+v+"}" for v in fields))
+            bullets = row.get("bullets", [])
+            if bullets:
+                sections.append(r"\resumeItemListStart")
+                sections.extend(r"\resumeItem{" + project_text(b) + "}" for b in bullets)
+                sections.append(r"\resumeItemListEnd")
+        sections.append(r"\resumeSubHeadingListEnd")
+
+    entries("Education", profile["education"])
+    entries("Experience", profile["experience"])
+    portfolio = {entry["url"].rstrip("/").casefold(): entry for entry in profile["projects"] if entry["url"]}
+    selected = []
     for project in projects:
-        title = project_text(project["title"].replace("-", " ").replace("_", " "))
-        heading = r"\textbf{" + title + "}"
-        if project["repository"]:
-            heading += r" $|$ \href{https://github.com/" + escape_latex(project["repository"]) + r"}{GitHub}"
-        sections.extend([r"\resumeProjectHeading{" + heading + "}{}", r"\resumeItemListStart"])
-        sections.extend(r"\resumeItem{" + project_text(bullet["text"]) + "}" for bullet in project["bullets"])
-        sections.append(r"\resumeItemListEnd")
-    if not sections:
-        sections.append(r"\item[]")
-    return template.replace("%%NAME%%", escape_latex(user.name or user.email.split("@")[0])).replace(
-        "%%EMAIL%%", escape_latex(user.email)).replace("%%MATCHED_PROJECTS%%", "\n".join(sections))
+        url = "https://github.com/" + project["repository"] if project.get("repository") else ""
+        row = portfolio.get(url.casefold(), {})
+        selected.append({**row, "url": url, "title": row.get("title") or project["title"],
+                         "bullets": [b["text"] for b in project["bullets"]]})
+    entries("Projects", selected)
+    if profile["skill_groups"] or profile["coursework"]:
+        sections.append(r"\section{Technical Skills}")
+        for group, skills in profile["skill_groups"].items():
+            sections.append(r"{\small\textbf{" + esc(group) + ":} " + esc(", ".join(skills)) + r"}\par")
+        if profile["coursework"]:
+            sections.append(r"{\small\textbf{Relevant Coursework:} " + esc(profile["coursework"]) + r"}\par")
+    entries("Achievements", profile["achievements"])
+    entries("Leadership and Extracurricular", profile["leadership"])
+    return TEMPLATE.read_text(encoding="utf8").replace("%%PROFILE_BODY%%", "\n".join(sections))

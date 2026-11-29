@@ -1,23 +1,35 @@
-import {useEffect, useState} from 'react'
+import {useEffect, useRef, useState} from 'react'
+
+import {Icon} from './Icon'
 
 type Prep = {status:string;current_node:string|null;error:string|null;output:{resume_id?:string;projects?:string[];skill_matches?:{title:string;required:string[];total:number}[]}|null}
 type Props = {jobId:string;token:string;onTracked:()=>void}
-const steps=['Application tracked','Analyzing job description','Matching GitHub projects','Writing tailored project bullets','Compiling tailored résumé','Ready']
+const phases = [
+  {label:'Track', nodes:['Application tracked']},
+  {label:'Analyze role', nodes:['Analyzing job description']},
+  {label:'Match projects', nodes:['Matching GitHub projects']},
+  {label:'Build résumé', nodes:['Writing tailored project bullets','Compiling tailored résumé']},
+]
 
 export function OpportunityPrep({jobId,token,onTracked}:Props){
   const [run,setRun]=useState<Prep|null>(null),[resume,setResume]=useState(''),[attempt,setAttempt]=useState(0)
   const [error,setError]=useState('')
+  const submission=useRef<{jobId:string;token:string;attempt:number;result:Promise<{run_id:string;resume_id?:string}>}|null>(null)
   useEffect(()=>{
     const controller=new AbortController()
     let timer:number
     const call=async(path:string,method='GET')=>{
-      const r=await fetch('/api/v1'+path,{method,signal:controller.signal,headers:{Authorization:'Bearer '+token}})
+      const r=await fetch('/api/v1'+path,{method,signal:method==='GET'?controller.signal:undefined,headers:{Authorization:'Bearer '+token}})
       if(!r.ok)throw new Error((await r.json()).detail || 'Could not load preparation.')
       return r.json()
     }
     const fail=(e:Error)=>{if(!controller.signal.aborted)setError(e.message)}
-    setError('');setRun(null)
-    void call('/jobs/'+jobId+'/interest','POST').then(({run_id,resume_id})=>{
+    setError('');setRun(null);setResume('')
+    if(!submission.current || submission.current.jobId!==jobId || submission.current.token!==token || submission.current.attempt!==attempt){
+      submission.current={jobId,token,attempt,result:call('/jobs/'+jobId+'/interest','POST')}
+    }
+    void submission.current.result.then(({run_id,resume_id})=>{
+      if(controller.signal.aborted)return
       onTracked()
       const poll=async()=>{
         const next:Prep=await call('/runs/'+run_id)
@@ -29,10 +41,19 @@ export function OpportunityPrep({jobId,token,onTracked}:Props){
     }).catch(fail)
     return ()=>{controller.abort();window.clearTimeout(timer)}
   },[jobId,token,attempt])
-  const stage=steps.indexOf(run?.current_node || steps[0])
-  const failed=run?.status==='FAILED'||run?.status==='CANCELLED'
-  return <section className="prep"><ol aria-label="Preparation progress">{steps.map((s,i)=><li key={s} className={i<=stage?'reached':''} aria-current={i===stage?'step':undefined}>{s}</li>)}</ol>
-    <p role="status">{error || run?.error || (failed?'Preparation stopped.':run?.current_node || 'Tracking application…')}</p>
+  const ready=run?.status==='COMPLETED'
+  const failed=run?.status==='FAILED'||run?.status==='CANCELLED'||Boolean(error)
+  const stage=ready?phases.length:Math.max(0,phases.findIndex(p=>p.nodes.includes(run?.current_node || '')))
+  const headline=error || run?.error || (failed?'Preparation stopped':ready?'Your résumé is ready':run?.current_node || 'Tracking application…')
+  return <section className="prep" aria-label="Résumé preparation" data-state={failed?'failed':ready?'ready':'working'}>
+    <div className="prep-heading">
+      <span className="prep-symbol"><Icon name={failed?'Close':ready?'Check':'Spark'}/></span>
+      <div><h3>Résumé preparation</h3><p role="status">{headline}</p></div>
+    </div>
+    <ol className="timeline" aria-label="Preparation progress">{phases.map((phase,i)=><li key={phase.label}
+      className={i<stage?'done':i===stage?'current':''} aria-current={i===stage?'step':undefined}>
+      <span className="rail" aria-hidden="true"/>{phase.label}
+    </li>)}</ol>
     {(failed||error)&&<button onClick={()=>setAttempt(a=>a+1)}>Retry preparation</button>}
     {run?.output?.skill_matches?.map(match=><p key={match.title}><strong>{match.title}</strong> · {match.required.length}/{match.total} JD skills: {match.required.join(', ')}</p>)}
     {!run?.output?.skill_matches?.length&&run?.output?.projects&&<p>{run.output.projects.length?'Selected projects: '+run.output.projects.join(', '):'No matching projects found in the synced repositories.'}</p>}

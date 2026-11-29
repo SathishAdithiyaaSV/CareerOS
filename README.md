@@ -8,7 +8,7 @@ CareerOS is an auditable career-management agent that prepares evidence-backed j
 - Local PostgreSQL with pgvector and Redis through Docker Compose.
 - Typed environment configuration; real credentials are never tracked.
 - Initial database entities for users, agent runs, run events, and audit records.
-- Read-only Greenhouse public-board discovery with normalized, idempotently upserted jobs.
+- One-click discovery from Google Careers (first results page), Stripe (Greenhouse), Palantir (Lever), and OpenAI (Ashby). Each board contributes up to 30 postings per run. Paste a public HTTPS posting in Opportunities to add it to Applications. Supported links include these boards and employer pages with a single JobPosting JSON-LD record.
 - Application tracking with validated transitions, explicit confirmation for applied status, and a history of events.
 - Authenticated run history and per-run source events.
 - User-scoped project records with explicitly user-confirmed evidence.
@@ -19,7 +19,7 @@ CareerOS is an auditable career-management agent that prepares evidence-backed j
 - On-demand Gemini extraction of job requirements, with exact source quotations and an explicit review label.
 - Local 384-dimensional MiniLM embeddings and pgvector ranking of confirmed project evidence against jobs.
 - Read-only Gmail synchronization with local email classification, automatic application matching and a separate unmatched inbox.
-- Opt-in hourly Greenhouse and daily GitHub checks, plus a per-user stop switch.
+- Opt-in hourly career-site discovery and daily GitHub checks, plus a per-user stop switch.
 
 ## Architecture
 

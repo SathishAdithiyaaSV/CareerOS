@@ -139,10 +139,12 @@ def evaluate_job(job_id: UUID, requirements: Requirements, user_id: CurrentUserI
 def interested(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_db)):
     from app.db.models import User, ResumeVersion
     from app.workers.tasks import prepare_opportunity
+    from app.services.skill_matching import DRAFT_FORMAT
 
     ensure_enabled(db, user_id)
     db.scalar(select(User.id).where(User.id == user_id).with_for_update())
-    if not db.get(Job, job_id):
+    job = db.get(Job, job_id)
+    if not job:
         raise HTTPException(404, "Job not found")
     stmt = insert(Application).values(user_id=user_id, job_id=job_id, status="DISCOVERED")
     app_id = db.scalar(stmt.on_conflict_do_nothing(index_elements=[Application.user_id, Application.job_id])
@@ -152,7 +154,7 @@ def interested(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_d
     run = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id,
         AgentRun.workflow_type == "opportunity_prep", AgentRun.input["job_id"].astext == str(job_id),
         AgentRun.status.in_(["PENDING", "COMPLETED"])).order_by(AgentRun.created_at.desc()).limit(1))
-    if run and (run.status == "PENDING" or (run.output or {}).get("draft_format") == "gemini_bullets_v1"):
+    if run and (run.status == "PENDING" or ((run.output or {}).get("draft_format") == DRAFT_FORMAT and run.output.get("job_hash") == job.content_hash)):
         latest = db.scalar(select(ResumeVersion.id).where(ResumeVersion.user_id == user_id,
             ResumeVersion.job_id == job_id).order_by(ResumeVersion.version.desc()).limit(1))
         db.commit()

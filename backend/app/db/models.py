@@ -243,3 +243,20 @@ class AuditEvent(UUIDTimestampMixin, Base):
     resource_type: Mapped[str] = mapped_column(String(80))
     resource_id: Mapped[str | None] = mapped_column(String(100))
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class SkillIndex(UUIDTimestampMixin, Base):
+    __tablename__ = "skill_indexes"
+    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), unique=True)
+    job_id: Mapped[UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    extractor: Mapped[str] = mapped_column(String(200))
+    embedding_model: Mapped[str] = mapped_column(String(200))
+
+
+class IndexedSkill(Base):
+    __tablename__ = "indexed_skills"
+    index_id: Mapped[UUID] = mapped_column(ForeignKey("skill_indexes.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), primary_key=True)
+    evidence: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(Vector(384))

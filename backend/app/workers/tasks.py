@@ -9,7 +9,7 @@ from cryptography.fernet import Fernet
 from app.core.config import get_settings
 from app.db.models import AgentRun, AgentRunEvent, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
-from app.services.readme_matching import rank_projects
+from app.services.skill_matching import DRAFT_FORMAT, rank_projects
 from app.services.job_discovery import discover_sources
 from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
@@ -231,8 +231,8 @@ def match_projects_task(run_id: str) -> None:
             job = db.get(Job, UUID(run.input["job_id"]))
             if job is None or not job.description:
                 raise ValueError("Job description unavailable")
-            job_text = description_text(job.description)[:10000]
-            results = rank_projects(db, run.user_id, job, job_text, embed_texts)
+            job_text = description_text(job.description)
+            results = rank_projects(db, run.user_id, job, job_text, embed_texts, lambda: checkpoint(db, run), SessionLocal)
             checkpoint(db, run, lock=True)
             run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
             run.output = {"model": MODEL_KEY, "job_content_hash": job.content_hash, "projects": results, "note": "Similarity ranks projects; it is not proof of skills or eligibility."}
@@ -245,7 +245,7 @@ def match_projects_task(run_id: str) -> None:
             run = db.get(AgentRun, UUID(run_id))
             if run:
                 run.status, run.completed_at = "FAILED", datetime.now(UTC)
-                run.error = "Project matching failed; check local model and confirmed evidence"
+                run.error = "Project skill matching failed; check Gemini, the local embedding model, and the skill index"
                 db.commit()
 
 
@@ -483,9 +483,8 @@ def prepare_opportunity(run_id: str) -> None:
                     scans.add(scan)
                     scans.commit()
                     scan_github_task.run(str(scan.id))
-            query = job.title + "\n" + "\n".join(r["text"] for r in requirements) + "\n" + source
-            ranked = rank_projects(db, run.user_id, job, query, embed_texts)
-            selected = [p for p in ranked if p["similarity"] > 0.15][:3]
+            ranked = rank_projects(db, run.user_id, job, source, embed_texts, lambda: checkpoint(db, run), SessionLocal)
+            selected = ranked[:3]
             if selected:
                 stage("Writing tailored project bullets")
                 selected = draft_bullets(job.title, source, selected)
@@ -501,7 +500,9 @@ def prepare_opportunity(run_id: str) -> None:
                 checksum=hashlib.sha256(pdf).hexdigest(), content={"projects": selected, "requirements": requirements})
             db.add(resume)
             db.flush()
-            run.output = {"draft_format": "gemini_bullets_v1", "resume_id": str(resume.id), "projects": [p["title"] for p in selected]}
+            run.output = {"draft_format": DRAFT_FORMAT, "job_hash": job.content_hash,
+                          "skill_matches": [{"title": p["title"], "required": [m["required"] for m in p["matched_skills"]],
+                                            "total": p["total_job_skills"]} for p in selected], "resume_id": str(resume.id), "projects": [p["title"] for p in selected]}
             run.status, run.current_node, run.completed_at = "COMPLETED", "Ready", datetime.now(UTC)
             db.commit()
         except WorkCancelled:

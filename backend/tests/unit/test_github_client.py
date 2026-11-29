@@ -54,3 +54,11 @@ def test_list_fetches_multiple_pages():
     repos, truncated = client.list_owned_public_repositories(7)
     assert len(repos) == 101
     assert not truncated
+
+
+def test_revoked_token_prompts_reconnect():
+    from app.integrations.github.client import GitHubAuthorizationExpired
+    client = GitHubClient(client=httpx.Client(base_url="https://api.github.com",
+        transport=httpx.MockTransport(lambda request: httpx.Response(401))))
+    with pytest.raises(GitHubAuthorizationExpired, match="Reconnect GitHub"):
+        client.list_owned_public_repositories(1)

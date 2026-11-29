@@ -14,7 +14,7 @@ from app.services.job_discovery import discover_sources
 from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
 from app.resume.content import ResumeBullet, ResumeContent, ResumeProject
-from app.integrations.github.client import GitHubClient
+from app.integrations.github.client import GitHubClient, GitHubAuthorizationExpired
 from app.services.monitoring import WorkCancelled, acknowledge_cancellation, checkpoint
 from app.integrations.gemini.job_requirements import extract_requirements
 from app.integrations.gemini.job_requirements import description_text
@@ -166,13 +166,14 @@ def scan_github_task(run_id: str) -> None:
             db.commit()
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
-        except Exception:
+        except Exception as exc:
             db.rollback()
             run = db.get(AgentRun, UUID(run_id))
             if run:
                 run.status = "FAILED"
                 run.completed_at = datetime.now(UTC)
-                run.error = "GitHub scan failed; check connection and provider access"
+                run.error = (str(exc) if isinstance(exc, GitHubAuthorizationExpired) else
+                             "GitHub scan failed; check connection and provider access")
                 db.commit()
             raise
         finally:

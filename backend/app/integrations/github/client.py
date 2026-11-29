@@ -14,6 +14,10 @@ class GitHubError(RuntimeError):
     pass
 
 
+class GitHubAuthorizationExpired(GitHubError):
+    pass
+
+
 @dataclass(frozen=True)
 class RepositoryEvidence:
     full_name: str
@@ -52,6 +56,8 @@ class GitHubClient:
             repositories = []
             for page in range(1, 6):
                 response = self.client.get("/user/repos", params={"visibility": "public", "affiliation": "owner", "per_page": 100, "page": page})
+                if response.status_code == 401:
+                    raise GitHubAuthorizationExpired("Reconnect GitHub to resume repository indexing.")
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, list):

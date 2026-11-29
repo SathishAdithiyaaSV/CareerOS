@@ -133,3 +133,38 @@ def evaluate_job(job_id: UUID, requirements: Requirements, user_id: CurrentUserI
     profile = db.get(UserProfile, user_id)
     skills = db.scalars(select(UserSkill.skill_name).where(UserSkill.user_id == user_id)).all()
     return evaluate(requirements, list(skills), profile.graduation_year if profile else None)
+
+
+@router.post("/{job_id}/interest", status_code=202)
+def interested(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_db)):
+    from app.db.models import User, ResumeVersion
+    from app.workers.tasks import prepare_opportunity
+
+    ensure_enabled(db, user_id)
+    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    if not db.get(Job, job_id):
+        raise HTTPException(404, "Job not found")
+    stmt = insert(Application).values(user_id=user_id, job_id=job_id, status="DISCOVERED")
+    app_id = db.scalar(stmt.on_conflict_do_nothing(index_elements=[Application.user_id, Application.job_id])
+                       .returning(Application.id))
+    if app_id:
+        db.add(ApplicationEvent(application_id=app_id, new_status="DISCOVERED", source="user"))
+    run = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id,
+        AgentRun.workflow_type == "opportunity_prep", AgentRun.input["job_id"].astext == str(job_id),
+        AgentRun.status.in_(["PENDING", "COMPLETED"])).order_by(AgentRun.created_at.desc()).limit(1))
+    if run:
+        latest = db.scalar(select(ResumeVersion.id).where(ResumeVersion.user_id == user_id,
+            ResumeVersion.job_id == job_id).order_by(ResumeVersion.version.desc()).limit(1))
+        db.commit()
+        return {"run_id": run.id, "resume_id": latest if run.status == "COMPLETED" else None}
+    run = AgentRun(user_id=user_id, workflow_type="opportunity_prep", status="PENDING",
+                   current_node="Application tracked", input={"job_id": str(job_id)})
+    db.add(run)
+    db.commit()
+    try:
+        prepare_opportunity.delay(str(run.id))
+    except Exception:
+        run.status, run.error = "FAILED", "Could not queue résumé preparation"
+        db.commit()
+        raise HTTPException(503, run.error)
+    return {"run_id": run.id, "resume_id": None}

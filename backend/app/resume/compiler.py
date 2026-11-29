@@ -20,30 +20,34 @@ class CompilationError(RuntimeError):
 
 
 def compile_resume(content: ResumeContent, approved_evidence: dict[str, str], timeout_seconds: int = 60) -> tuple[str, bytes]:
-    """Render a fixed template, compile it, and return verified TeX and PDF bytes.
-
-    Only the renderer's output is accepted; arbitrary LaTeX is not an input.
-    Docker must be available and the local compiler image built in advance.
-    """
     tex = render_resume(content, approved_evidence)
+    return tex, compile_source(tex, timeout_seconds)
+
+
+def compile_source(tex: str, timeout_seconds: int = 35) -> bytes:
+    if not 0 < len(tex.encode()) <= 128_000:
+        raise CompilationError("LaTeX source must be between 1 and 128,000 bytes")
     container_name = f"careeros-resume-{uuid4().hex}"
     with tempfile.TemporaryDirectory(prefix="careeros-resume-") as directory:
         path = Path(directory)
-        (path / "resume.tex").write_text(tex, encoding="utf-8")
         command = [
             "docker", "run", "--rm", "--name", container_name,
             "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=512m",
             "--cpus=1", "--user", f"{os.getuid()}:{os.getgid()}",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--mount",
-            f"type=bind,src={path},dst=/work", IMAGE,
-            "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "resume.tex",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--workdir", "/tmp",
+            "--ulimit", "fsize=6000000:6000000", "--env", "openin_any=p", "--env", "openout_any=p",
+            "--entrypoint", "/bin/sh", "-i", IMAGE, "-ec",
+            "cat > resume.tex; pdflatex -no-shell-escape -interaction=nonstopmode "
+            "-halt-on-error resume.tex >/dev/null; test -f resume.pdf && test ! -L resume.pdf; "
+            "head -c 5000001 resume.pdf",
         ]
         try:
-            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=timeout_seconds, check=False)
+            with (path / "resume.pdf").open("wb") as output:
+                result = subprocess.run(command, input=tex.encode(), stdout=output, stderr=subprocess.DEVNULL,
+                                        timeout=timeout_seconds, check=False)
             if result.returncode != 0:
-                raise CompilationError("Resume compiler failed; check that the compiler image is built")
+                raise CompilationError("LaTeX compilation failed. Check the source for missing braces, commands or packages.")
         except (OSError, subprocess.TimeoutExpired) as error:
             raise CompilationError("Resume compiler unavailable or timed out") from error
         finally:
@@ -69,4 +73,4 @@ def compile_resume(content: ResumeContent, approved_evidence: dict[str, str], ti
             raise
         except Exception as error:
             raise CompilationError("Compiler produced an unreadable PDF") from error
-        return tex, pdf
+        return pdf

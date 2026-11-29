@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 from app.core.config import get_settings
 from app.db.models import AgentRun, AgentRunEvent, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
 from app.db.session import SessionLocal
+from app.services.readme_matching import rank_projects
 from app.services.job_discovery import discover_sources
 from app.workers.celery_app import celery_app
 from app.resume.compiler import compile_resume
@@ -211,11 +212,11 @@ def recover_pending_discovery() -> int:
     cutoff = datetime.now(UTC) - timedelta(minutes=2)
     with SessionLocal() as db:
         runs = list(db.execute(select(AgentRun.id, AgentRun.workflow_type).where(
-            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan", "job_requirements", "project_matching", "project_analysis", "gmail_sync"]), AgentRun.status == "PENDING",
+            AgentRun.workflow_type.in_(["job_discovery", "resume_generation", "github_scan", "job_requirements", "project_matching", "project_analysis", "gmail_sync", "opportunity_prep"]), AgentRun.status == "PENDING",
             AgentRun.created_at < cutoff,
         ).limit(100)))
     for run_id, workflow in runs:
-        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task, "job_requirements": extract_job_requirements_task, "project_matching": match_projects_task, "project_analysis": analyze_project_task, "gmail_sync": sync_gmail_task}[workflow].delay(str(run_id))
+        {"job_discovery": discover_jobs_task, "resume_generation": generate_resume_task, "github_scan": scan_github_task, "job_requirements": extract_job_requirements_task, "project_matching": match_projects_task, "project_analysis": analyze_project_task, "gmail_sync": sync_gmail_task, "opportunity_prep": prepare_opportunity}[workflow].delay(str(run_id))
     return len(runs)
 
 
@@ -231,32 +232,9 @@ def match_projects_task(run_id: str) -> None:
             if job is None or not job.description:
                 raise ValueError("Job description unavailable")
             job_text = description_text(job.description)[:10000]
-            projects = db.scalars(select(Project).where(Project.user_id == run.user_id).order_by(Project.created_at).limit(100)).all()
-            texts, eligible_projects = [], []
-            for project in projects:
-                facts = db.scalars(select(ProjectEvidence.text).where(ProjectEvidence.project_id == project.id, ProjectEvidence.source == "user_confirmed").order_by(ProjectEvidence.created_at).limit(10)).all()
-                if facts:
-                    texts.append((project.title + "\n" + "\n".join(facts))[:10000])
-                    eligible_projects.append(project)
-            if not texts:
-                raise ValueError("Add confirmed project evidence before matching")
-            run.started_at = datetime.now(UTC)
-            run.current_node = "local_embedding"
-            vectors = embed_texts([job_text, *texts])
+            results = rank_projects(db, run.user_id, job, job_text, embed_texts)
             checkpoint(db, run, lock=True)
-            now = datetime.now(UTC)
-            job_hash = hashlib.sha256(job_text.encode()).hexdigest()
-            job_stmt = insert(JobEmbedding).values(job_id=job.id, content_hash=job_hash, embedding_model=MODEL_KEY, embedding=vectors[0], updated_at=now)
-            db.execute(job_stmt.on_conflict_do_update(index_elements=[JobEmbedding.job_id], set_={key: getattr(job_stmt.excluded, key) for key in ("content_hash", "embedding_model", "embedding", "updated_at")}))
-            for project, text, vector in zip(eligible_projects, texts, vectors[1:], strict=True):
-                stmt = insert(ProjectEmbedding).values(project_id=project.id, content_hash=hashlib.sha256(text.encode()).hexdigest(), embedding_model=MODEL_KEY, embedding=vector, updated_at=now)
-                db.execute(stmt.on_conflict_do_update(index_elements=[ProjectEmbedding.project_id], set_={key: getattr(stmt.excluded, key) for key in ("content_hash", "embedding_model", "embedding", "updated_at")}))
-            rows = db.execute(select(Project.id, Project.title, ProjectEmbedding.embedding.cosine_distance(vectors[0]).label("distance"))
-                .join(ProjectEmbedding, ProjectEmbedding.project_id == Project.id)
-                .where(Project.user_id == run.user_id, Project.id.in_([p.id for p in eligible_projects]), ProjectEmbedding.embedding_model == MODEL_KEY)
-                .order_by("distance").limit(10)).all()
-            results = [{"project_id": str(row.id), "title": row.title, "similarity": round(1 - float(row.distance), 4)} for row in rows]
-            run.status, run.current_node, run.completed_at = "COMPLETED", "complete", now
+            run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)
             run.output = {"model": MODEL_KEY, "job_content_hash": job.content_hash, "projects": results, "note": "Similarity ranks projects; it is not proof of skills or eligibility."}
             db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=1, event_type="local_project_ranking", payload={"model": MODEL_KEY, "count": len(results)}))
             db.commit()
@@ -447,3 +425,86 @@ def schedule_sources() -> int:
     for run_id, workflow in queued:
         (discover_jobs_task if workflow == "job_discovery" else scan_github_task).delay(run_id)
     return len(queued)
+
+
+@celery_app.task(name="careeros.prepare_opportunity")
+def prepare_opportunity(run_id: str) -> None:
+    from sqlalchemy import text
+    from app.resume.compiler import compile_source, CompilationError
+    from app.resume.tailored import render_tailored
+    from app.integrations.career_sources import import_link
+    from app.integrations.career_pages import GOOGLE
+
+    with SessionLocal() as db:
+        run = db.get(AgentRun, UUID(run_id))
+        if not run or run.status != "PENDING":
+            return
+        # Hold a transaction-scoped lock through preparation. Progress commits on
+        # a separate connection so polling sees each step and crash recovery can retry.
+        if not db.scalar(text("select pg_try_advisory_xact_lock(:key)"), {"key": run.id.int % (2**63)}):
+            return
+        db.refresh(run)
+        if run.status != "PENDING":
+            return
+
+        def stage(name):
+            checkpoint(db, run)
+            with SessionLocal() as progress:
+                state = progress.get(AgentRun, run.id)
+                state.started_at = state.started_at or datetime.now(UTC)
+                state.current_node = name
+                progress.commit()
+
+        try:
+            job = db.get(Job, UUID(run.input["job_id"]))
+            stage("Analyzing job description")
+            description = job.description or job.title
+            if job.source == "google" and job.application_url.startswith(GOOGLE):
+                detail = import_link(job.application_url)
+                description = detail.description or description
+            source = description_text(description)
+            digest = hashlib.sha256(source.encode()).hexdigest()
+            extraction = db.scalar(select(JobExtraction).where(JobExtraction.user_id == run.user_id,
+                JobExtraction.job_id == job.id, JobExtraction.source_hash == job.content_hash)
+                .order_by(JobExtraction.created_at.desc()).limit(1)) if description == job.description else None
+            if extraction:
+                requirements = extraction.requirements["requirements"]
+            else:
+                requirements = extract_requirements(description).model_dump()["requirements"]
+                db.add(JobExtraction(user_id=run.user_id, job_id=job.id, run_id=run.id,
+                    source_hash=job.content_hash if description == job.description else digest,
+                    model=get_settings().gemini_model, requirements={"requirements": requirements}))
+            stage("Matching GitHub projects")
+            if not db.scalar(select(Repository.id).where(Repository.user_id == run.user_id,
+                    Repository.readme_text.is_not(None)).limit(1)) and db.get(GitHubConnection, run.user_id):
+                with SessionLocal() as scans:
+                    scan = AgentRun(user_id=run.user_id, workflow_type="github_scan", status="PENDING", input={})
+                    scans.add(scan)
+                    scans.commit()
+                    scan_github_task.run(str(scan.id))
+            query = job.title + "\n" + "\n".join(r["text"] for r in requirements) + "\n" + source
+            ranked = rank_projects(db, run.user_id, job, query, embed_texts)
+            selected = [p for p in ranked if p["similarity"] > 0.15][:3]
+            stage("Compiling tailored résumé")
+            user = db.get(User, run.user_id)
+            tex = render_tailored(user, selected)
+            pdf = compile_source(tex)
+            checkpoint(db, run, lock=True)
+            db.refresh(user, with_for_update=True)
+            version = (db.scalar(select(func.max(ResumeVersion.version)).where(
+                ResumeVersion.user_id == user.id, ResumeVersion.job_id == job.id)) or 0) + 1
+            resume = ResumeVersion(user_id=user.id, job_id=job.id, version=version, tex=tex, pdf=pdf,
+                checksum=hashlib.sha256(pdf).hexdigest(), content={"projects": selected, "requirements": requirements})
+            db.add(resume)
+            db.flush()
+            run.output = {"resume_id": str(resume.id), "projects": [p["title"] for p in selected]}
+            run.status, run.current_node, run.completed_at = "COMPLETED", "Ready", datetime.now(UTC)
+            db.commit()
+        except WorkCancelled:
+            acknowledge_cancellation(db, UUID(run_id))
+        except Exception as exc:
+            db.rollback()
+            run = db.get(AgentRun, UUID(run_id))
+            run.error = str(exc) if isinstance(exc, CompilationError) else f"{run.current_node} failed. Try preparing this opportunity again."
+            run.status, run.completed_at = "FAILED", datetime.now(UTC)
+            db.commit()

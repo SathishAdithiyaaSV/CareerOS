@@ -76,3 +76,40 @@ def download(resume_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
 @router.get("/{resume_id}/source")
 def source(resume_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
     return Response(content=owned_resume(db, user_id, resume_id).tex, media_type="text/plain", headers={"Content-Disposition": "attachment; filename=resume.tex"})
+
+
+class SourceEdit(BaseModel):
+    tex: str = Field(min_length=1, max_length=128000)
+
+
+def compiled_edit(payload):
+    from app.resume.compiler import CompilationError, compile_source
+    try:
+        return compile_source(payload.tex)
+    except CompilationError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/{resume_id}/preview")
+def preview(resume_id: UUID, payload: SourceEdit, user_id: UserId, db: Session = Depends(get_db)):
+    owned_resume(db, user_id, resume_id)
+    return Response(compiled_edit(payload), media_type="application/pdf")
+
+
+@router.post("/{resume_id}/versions", response_model=ResumeResponse)
+def save_edit(resume_id: UUID, payload: SourceEdit, user_id: UserId, db: Session = Depends(get_db)):
+    import hashlib
+    from app.db.models import User
+    parent = owned_resume(db, user_id, resume_id)
+    pdf = compiled_edit(payload)
+    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    latest = db.scalar(select(ResumeVersion).where(ResumeVersion.user_id == user_id,
+        ResumeVersion.job_id == parent.job_id).order_by(ResumeVersion.version.desc()).limit(1))
+    if latest.id != parent.id:
+        raise HTTPException(409, "A newer version exists. Reopen the editor to load it.")
+    resume = ResumeVersion(user_id=user_id, job_id=parent.job_id, version=parent.version+1,
+        tex=payload.tex, pdf=pdf, checksum=hashlib.sha256(pdf).hexdigest(),
+        content={"edited_from": str(parent.id)})
+    db.add(resume)
+    db.commit()
+    return resume

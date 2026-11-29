@@ -152,7 +152,7 @@ def interested(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_d
     run = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id,
         AgentRun.workflow_type == "opportunity_prep", AgentRun.input["job_id"].astext == str(job_id),
         AgentRun.status.in_(["PENDING", "COMPLETED"])).order_by(AgentRun.created_at.desc()).limit(1))
-    if run:
+    if run and (run.status == "PENDING" or (run.output or {}).get("draft_format") == "gemini_bullets_v1"):
         latest = db.scalar(select(ResumeVersion.id).where(ResumeVersion.user_id == user_id,
             ResumeVersion.job_id == job_id).order_by(ResumeVersion.version.desc()).limit(1))
         db.commit()

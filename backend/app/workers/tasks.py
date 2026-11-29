@@ -432,6 +432,7 @@ def prepare_opportunity(run_id: str) -> None:
     from sqlalchemy import text
     from app.resume.compiler import compile_source, CompilationError
     from app.resume.tailored import render_tailored
+    from app.integrations.gemini.resume_bullets import draft_bullets
     from app.integrations.career_sources import import_link
     from app.integrations.career_pages import GOOGLE
 
@@ -485,6 +486,9 @@ def prepare_opportunity(run_id: str) -> None:
             query = job.title + "\n" + "\n".join(r["text"] for r in requirements) + "\n" + source
             ranked = rank_projects(db, run.user_id, job, query, embed_texts)
             selected = [p for p in ranked if p["similarity"] > 0.15][:3]
+            if selected:
+                stage("Writing tailored project bullets")
+                selected = draft_bullets(job.title, source, selected)
             stage("Compiling tailored résumé")
             user = db.get(User, run.user_id)
             tex = render_tailored(user, selected)
@@ -497,7 +501,7 @@ def prepare_opportunity(run_id: str) -> None:
                 checksum=hashlib.sha256(pdf).hexdigest(), content={"projects": selected, "requirements": requirements})
             db.add(resume)
             db.flush()
-            run.output = {"resume_id": str(resume.id), "projects": [p["title"] for p in selected]}
+            run.output = {"draft_format": "gemini_bullets_v1", "resume_id": str(resume.id), "projects": [p["title"] for p in selected]}
             run.status, run.current_node, run.completed_at = "COMPLETED", "Ready", datetime.now(UTC)
             db.commit()
         except WorkCancelled:

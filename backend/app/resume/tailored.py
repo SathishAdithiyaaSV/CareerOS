@@ -25,7 +25,7 @@ def render_tailored(user, projects):
         if project["repository"]:
             heading += r" $|$ \href{https://github.com/" + escape_latex(project["repository"]) + r"}{GitHub}"
         sections.extend([r"\resumeProjectHeading{" + heading + "}{}", r"\resumeItemListStart"])
-        sections.extend(r"\resumeItem{" + project_text(line) + "}" for line in project["passages"])
+        sections.extend(r"\resumeItem{" + project_text(bullet["text"]) + "}" for bullet in project["bullets"])
         sections.append(r"\resumeItemListEnd")
     if not sections:
         sections.append(r"\item[]")

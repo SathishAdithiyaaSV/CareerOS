@@ -1,8 +1,8 @@
 import {useEffect, useState} from 'react'
 
-type Prep = {status:string;current_node:string|null;error:string|null;output:{resume_id?:string;projects?:string[]}|null}
+type Prep = {status:string;current_node:string|null;error:string|null;output:{resume_id?:string;projects?:string[];skill_matches?:{title:string;required:string[];total:number}[]}|null}
 type Props = {jobId:string;token:string;onTracked:()=>void}
-const steps=['Application tracked','Analyzing job description','Matching GitHub projects','Compiling tailored résumé','Ready']
+const steps=['Application tracked','Analyzing job description','Matching GitHub projects','Writing tailored project bullets','Compiling tailored résumé','Ready']
 
 export function OpportunityPrep({jobId,token,onTracked}:Props){
   const [run,setRun]=useState<Prep|null>(null),[resume,setResume]=useState(''),[attempt,setAttempt]=useState(0)
@@ -34,7 +34,8 @@ export function OpportunityPrep({jobId,token,onTracked}:Props){
   return <section className="prep"><ol aria-label="Preparation progress">{steps.map((s,i)=><li key={s} className={i<=stage?'reached':''} aria-current={i===stage?'step':undefined}>{s}</li>)}</ol>
     <p role="status">{error || run?.error || (failed?'Preparation stopped.':run?.current_node || 'Tracking application…')}</p>
     {(failed||error)&&<button onClick={()=>setAttempt(a=>a+1)}>Retry preparation</button>}
-    {run?.output?.projects&&<p>{run.output.projects.length?'Selected projects: '+run.output.projects.join(', '):'No matching projects found in the synced repositories.'}</p>}
+    {run?.output?.skill_matches?.map(match=><p key={match.title}><strong>{match.title}</strong> · {match.required.length}/{match.total} JD skills: {match.required.join(', ')}</p>)}
+    {!run?.output?.skill_matches?.length&&run?.output?.projects&&<p>{run.output.projects.length?'Selected projects: '+run.output.projects.join(', '):'No matching projects found in the synced repositories.'}</p>}
     {resume&&<LatexEditor initialId={resume} token={token}/>}
   </section>
 }

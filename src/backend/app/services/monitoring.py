@@ -38,7 +38,7 @@ def checkpoint(db: Session, run: AgentRun, *, lock: bool = False) -> None:
 def acknowledge_cancellation(db: Session, run_id) -> None:
     db.rollback()
     run = db.scalar(select(AgentRun).where(AgentRun.id == run_id).with_for_update())
-    if run is None or run.status != "PENDING":
+    if run is None or run.status not in {"PENDING", "RUNNING"}:
         db.rollback()
         return
     run.status = "CANCELLED"

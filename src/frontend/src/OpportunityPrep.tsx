@@ -43,15 +43,16 @@ export function OpportunityPrep({jobId,token,onTracked}:Props){
   },[jobId,token,attempt])
   const ready=run?.status==='COMPLETED'
   const failed=run?.status==='FAILED'||run?.status==='CANCELLED'||Boolean(error)
-  const stage=ready?phases.length:Math.max(0,phases.findIndex(p=>p.nodes.includes(run?.current_node || '')))
-  const headline=error || run?.error || (failed?'Preparation stopped':ready?'Your résumé is ready':run?.current_node || 'Tracking application…')
-  return <section className="prep" aria-label="Résumé preparation" data-state={failed?'failed':ready?'ready':'working'}>
+  const queued=run?.status==='PENDING'&&run.current_node==='Application tracked'
+  const stage=ready?phases.length:queued?-1:Math.max(0,phases.findIndex(p=>p.nodes.includes(run?.current_node || '')))
+  const headline=error || run?.error || (failed?'Preparation stopped':ready?'Your résumé is ready':queued?'Tracked · waiting for a worker':run?.current_node || 'Tracking application…')
+  return <section className="prep" aria-label="Résumé preparation" data-state={failed?'failed':ready?'ready':queued?'queued':'working'}>
     <div className="prep-heading">
       <span className="prep-symbol"><Icon name={failed?'Close':ready?'Check':'Spark'}/></span>
       <div><h3>Résumé preparation</h3><p role="status">{headline}</p></div>
     </div>
     <ol className="timeline" aria-label="Preparation progress">{phases.map((phase,i)=><li key={phase.label}
-      className={i<stage?'done':i===stage?'current':''} aria-current={i===stage?'step':undefined}>
+      className={i<stage||queued&&i===0?'done':!queued&&i===stage?'current':''} aria-current={!queued&&i===stage?'step':undefined}>
       <span className="rail" aria-hidden="true"/>{phase.label}
     </li>)}</ol>
     {(failed||error)&&<button onClick={()=>setAttempt(a=>a+1)}>Retry preparation</button>}

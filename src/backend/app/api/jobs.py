@@ -158,8 +158,8 @@ def interested(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_d
                    ~Application.tracked).values(tracked=True))
     run = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id,
         AgentRun.workflow_type == "opportunity_prep", AgentRun.input["job_id"].astext == str(job_id),
-        AgentRun.status.in_(["PENDING", "COMPLETED"])).order_by(AgentRun.created_at.desc()).limit(1))
-    if run and (run.status == "PENDING" or ((run.output or {}).get("draft_format") == DRAFT_FORMAT and run.output.get("profile_hash") == profile_hash(profile_snapshot(db, user)) and run.output.get("job_hash") == job.content_hash)):
+        AgentRun.status.in_(["PENDING", "RUNNING", "COMPLETED"])).order_by(AgentRun.created_at.desc()).limit(1))
+    if run and (run.status in {"PENDING", "RUNNING"} or ((run.output or {}).get("draft_format") == DRAFT_FORMAT and run.output.get("profile_hash") == profile_hash(profile_snapshot(db, user)) and run.output.get("job_hash") == job.content_hash)):
         latest = db.scalar(select(ResumeVersion.id).where(ResumeVersion.user_id == user_id,
             ResumeVersion.job_id == job_id).order_by(ResumeVersion.version.desc()).limit(1))
         db.commit()

@@ -2,7 +2,7 @@ from uuid import UUID
 from datetime import UTC, datetime, timedelta
 import hashlib
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from cryptography.fernet import Fernet
 
@@ -27,15 +27,33 @@ from app.integrations.gmail.client import GmailClient, HistoryExpired, InvalidCr
 from app.services.run_journal import workflow
 
 
+def _claim_run(db, run, first_step: str) -> bool:
+    """Atomically claim a queued run and release DB locks before audit/provider I/O."""
+    now = datetime.now(UTC)
+    claimed = db.execute(
+        update(AgentRun)
+        .where(AgentRun.id == run.id, AgentRun.status == "PENDING")
+        .values(status="RUNNING", started_at=now, current_node=first_step)
+        .returning(AgentRun.id)
+    ).scalar_one_or_none()
+    db.commit()
+    if claimed is None:
+        return False
+    db.refresh(run)
+    return True
+
+
 @celery_app.task(name="careeros.discover_jobs")
 @workflow
 def discover_jobs_task(run_id: str) -> None:
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "Discovering job sources"):
+                return
             emit("Step", "Workflow started", "Fetch current openings from the requested sources.")
             discover_sources(db, run, run.input["board_tokens"])
         except WorkCancelled:
@@ -53,11 +71,13 @@ def discover_jobs_task(run_id: str) -> None:
 @workflow
 def generate_resume_task(run_id: str) -> None:
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "compile_resume"):
+                return
             emit("Step", "Workflow started", "Load confirmed evidence and prepare a new résumé version.")
             run.started_at = datetime.now(UTC)
             run.current_node = "compile_resume"
@@ -114,12 +134,14 @@ def generate_resume_task(run_id: str) -> None:
 @workflow
 def scan_github_task(run_id: str) -> None:
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         client = None
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "scan_repositories"):
+                return
             emit("Step", "Workflow started", "Refresh the repository inventory and skill evidence.")
             connection = db.scalar(select(GitHubConnection).where(GitHubConnection.user_id == run.user_id).with_for_update())
             if not connection:
@@ -201,11 +223,13 @@ def scan_github_task(run_id: str) -> None:
 @workflow
 def extract_job_requirements_task(run_id: str) -> None:
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "extract_requirements"):
+                return
             emit("Step", "Workflow started", "Analyze the requested job description.")
             job = db.get(Job, UUID(run.input["job_id"]))
             if job is None or not job.description:
@@ -260,11 +284,13 @@ def recover_pending_discovery() -> int:
 @workflow
 def match_projects_task(run_id: str) -> None:
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "match_projects"):
+                return
             emit("Step", "Workflow started", "Rank project evidence against the role.")
             job = db.get(Job, UUID(run.input["job_id"]))
             if job is None or not job.description:
@@ -291,11 +317,13 @@ def match_projects_task(run_id: str) -> None:
 @workflow
 def analyze_project_task(run_id: str) -> None:
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "analyze_readme"):
+                return
             emit("Step", "Workflow started", "Review the selected repository README.")
             repo = db.scalar(select(Repository).where(Repository.id == UUID(run.input["repository_id"]), Repository.user_id == run.user_id))
             if not repo or not repo.readme_text:
@@ -326,7 +354,7 @@ def sync_gmail_task(run_id: str) -> None:
     from app.services.email_classifier import classify_email
     from app.integrations.gemini.email_event import extract_email_event
     with SessionLocal() as db:
-        run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
+        run = db.get(AgentRun, UUID(run_id))
         if run is None or run.status != "PENDING":
             return
         client = None
@@ -334,6 +362,8 @@ def sync_gmail_task(run_id: str) -> None:
         attempted_credential = None
         try:
             checkpoint(db, run)
+            if not _claim_run(db, run, "gmail_history"):
+                return
             emit("Step", "Workflow started", "Check the connected account for new recruiting messages.")
             account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
             if not account or not account.active:
@@ -504,6 +534,8 @@ def prepare_opportunity(run_id: str) -> None:
             return
         db.refresh(run)
         if run.status != "PENDING":
+            return
+        if not _claim_run(db, run, "Analyzing job description"):
             return
 
         def stage(name):

@@ -63,14 +63,25 @@ def render_tailored(profile, projects):
         if not rows:
             return
         sections.extend([r"\section{" + label + "}", r"\resumeSubHeadingListStart"])
+        is_project = label == "Projects"
         for row in rows:
             title = esc(row.get("title", ""))
             if row.get("url"):
                 title += " $|$ " + link(row["url"], "Project")
             fields = [title, esc(row.get("dates", "")), esc(row.get("subtitle", "")), esc(row.get("detail", ""))]
-            sections.append(r"\resumeSubheading" + "".join("{"+v+"}" for v in fields))
+            if is_project:
+                sections.append(r"\item \textbf{" + title + r"}\hfill " + fields[1])
+                if fields[2] or fields[3]:
+                    sections.append(r"\par{\small\itshape " + r"\hfill ".join(filter(None, fields[2:])) + "}")
+            else:
+                sections.append(r"\resumeSubheading" + "".join("{"+v+"}" for v in fields))
             bullets = row.get("bullets", [])
             if bullets:
+                if is_project:
+                    sections.append(r"\begin{itemize}[leftmargin=1.35em, topsep=2pt, itemsep=1pt, parsep=0pt]\small")
+                    sections.extend(r"\item " + project_text(b) for b in bullets)
+                    sections.append(r"\end{itemize}")
+                    continue
                 sections.append(r"\resumeItemListStart")
                 sections.extend(r"\resumeItem{" + project_text(b) + "}" for b in bullets)
                 sections.append(r"\resumeItemListEnd")

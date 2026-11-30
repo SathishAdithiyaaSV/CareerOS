@@ -12,7 +12,7 @@ from app.db.models import IndexedSkill, Project, ProjectEvidence, Repository, Sk
 from app.integrations.gemini.skills import extract_skills
 from app.integrations.local_embeddings import MODEL_KEY
 
-DRAFT_FORMAT = "skill_vectors_v1"
+DRAFT_FORMAT = "skill_vectors_three_bullets_v2"
 MIN_SKILL_COSINE = 0.65
 
 

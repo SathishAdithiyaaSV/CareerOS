@@ -13,6 +13,7 @@ worker:
 	PYTHONPATH=src/backend celery -A app.workers.celery_app:celery_app worker --loglevel=INFO
 
 scheduler:
+	mkdir -p data
 	PYTHONPATH=src/backend celery -A app.workers.celery_app:celery_app beat --loglevel=INFO --schedule=data/celerybeat-schedule
 
 frontend:

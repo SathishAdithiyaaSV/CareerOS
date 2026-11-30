@@ -1,0 +1,69 @@
+{
+  "trigger": {
+    "method": "POST",
+    "path": "/api/v1/jobs/discover",
+    "request": {},
+    "response": {
+      "run_id": "8c4f7b1c-2b87-4cd3-beae-c14748a224d4",
+      "status": "PENDING",
+      "processed": 0,
+      "failed_boards": []
+    }
+  },
+  "run": {
+    "id": "8c4f7b1c-2b87-4cd3-beae-c14748a224d4",
+    "workflow_type": "job_discovery",
+    "status": "COMPLETED",
+    "current_node": "complete",
+    "output": {
+      "processed": 110,
+      "failed_boards": []
+    },
+    "created_at": "2026-11-30T14:52:37.716783Z",
+    "started_at": "2026-11-30T14:52:38.285991Z",
+    "completed_at": "2026-11-30T14:52:44.871278Z",
+    "error": null,
+    "events": [
+      {
+        "sequence_number": 1,
+        "event_type": "source_completed",
+        "payload": {
+          "board": "google",
+          "source": "google",
+          "received": 20
+        },
+        "created_at": "2026-11-30T14:52:38.274994Z"
+      },
+      {
+        "sequence_number": 2,
+        "event_type": "source_completed",
+        "payload": {
+          "board": "lever_palantir",
+          "source": "lever_palantir",
+          "received": 30
+        },
+        "created_at": "2026-11-30T14:52:38.274994Z"
+      },
+      {
+        "sequence_number": 3,
+        "event_type": "source_completed",
+        "payload": {
+          "board": "ashby_openai",
+          "source": "ashby_openai",
+          "received": 30
+        },
+        "created_at": "2026-11-30T14:52:38.274994Z"
+      },
+      {
+        "sequence_number": 4,
+        "event_type": "source_completed",
+        "payload": {
+          "board": "stripe",
+          "source": "stripe",
+          "received": 30
+        },
+        "created_at": "2026-11-30T14:52:38.274994Z"
+      }
+    ]
+  }
+}

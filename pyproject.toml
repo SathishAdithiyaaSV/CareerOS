@@ -35,8 +35,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["backend"]
-testpaths = ["backend/tests"]
+pythonpath = ["src/backend"]
+testpaths = ["tests"]
 addopts = "-q"
 
 [tool.ruff]
@@ -44,4 +44,4 @@ line-length = 100
 target-version = "py311"
 
 [tool.hatch.build.targets.wheel]
-packages = ["backend/app"]
+packages = ["src/backend/app"]

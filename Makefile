@@ -7,16 +7,16 @@ infra-down:
 	docker compose down
 
 api:
-	uvicorn app.main:app --app-dir backend --reload
+	uvicorn app.main:app --app-dir src/backend --reload
 
 worker:
-	PYTHONPATH=backend celery -A app.workers.celery_app:celery_app worker --loglevel=INFO
+	PYTHONPATH=src/backend celery -A app.workers.celery_app:celery_app worker --loglevel=INFO
 
 scheduler:
-	PYTHONPATH=backend celery -A app.workers.celery_app:celery_app beat --loglevel=INFO --schedule=data/celerybeat-schedule
+	PYTHONPATH=src/backend celery -A app.workers.celery_app:celery_app beat --loglevel=INFO --schedule=data/celerybeat-schedule
 
 frontend:
-	cd frontend && npm run dev
+	cd src/frontend && npm run dev
 
 migrate:
 	alembic upgrade head

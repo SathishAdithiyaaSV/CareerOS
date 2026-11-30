@@ -16,8 +16,8 @@ dist/
 build/
 
 # Node/Vite
-frontend/node_modules/
-frontend/dist/
+node_modules/
+
 *.tsbuildinfo
 
 # Runtime artifacts (may contain personal data)
@@ -31,3 +31,4 @@ artifacts/
 .DS_Store
 .idea/
 .vscode/
+.vite/

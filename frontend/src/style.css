@@ -145,3 +145,7 @@ summary { cursor:pointer }
   *,*::before,*::after { animation:none !important; transition:none !important }
   button:active:enabled,.interest:hover svg { transform:none }
 }
+.history-item { border-left:2px solid var(--line); margin:.9rem 0; padding:.25rem .9rem }
+.history-item small { display:block; color:var(--muted) }
+.history-item ul { margin:.5rem 0; padding-left:1.2rem; overflow-wrap:anywhere }
+.history-item p { margin:.35rem 0 }

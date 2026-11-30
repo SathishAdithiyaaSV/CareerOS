@@ -1,4 +1,5 @@
 import {useEffect,useState} from 'react'
+import {RunReplay} from './RunReplay'
 
 type Run={id:string;workflow_type:string;status:string;current_node:string|null;created_at:string}
 type Trace={at:string;kind:string;step:string;reason:string}
@@ -56,6 +57,7 @@ export function LiveMonitor({api}:{api:Request}){
       {!observed&&<p>{active(current.detail)?'Waiting for the first worker update.':'Live telemetry is unavailable for this run.'}</p>}
       {current.detail.events.length>0&&<details><summary>Saved run events ({current.detail.events.length})</summary>{current.detail.events.map(e=><p key={e.sequence_number}>{date(e.created_at)} · {title(e.event_type)}</p>)}</details>}
       {current.detail.output!=null&&<details><summary>View result</summary><pre className="readme">{JSON.stringify(current.detail.output,null,2)}</pre></details>}
+      <RunReplay key={id} id={id} api={api}/>
     </>}
   </section></>
 }

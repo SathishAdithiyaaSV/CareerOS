@@ -31,6 +31,17 @@ def emit(kind, step, reason, **counters):
         run_id = UUID(str(request.args[0]))
     except ValueError:
         return
+    # Persist a safe, ordered copy independently from short-lived Redis telemetry.
+    # Do not include provider payloads, message content, tokens, or URLs here.
+    try:
+        from app.services.run_journal import append
+        from app.db.session import SessionLocal
+
+        with SessionLocal.begin() as db:
+            append(db, run_id, kind, step, reason, counters)
+    except Exception:
+        # Monitoring must not break or retry a workflow because the journal is unavailable.
+        pass
     summary, events = keys(run_id)
     event = dict(at=datetime.now(UTC).isoformat(), kind=kind, step=step, reason=reason)
     try:

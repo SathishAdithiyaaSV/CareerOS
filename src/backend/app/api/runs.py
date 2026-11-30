@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
 from app.db.models import AgentRun, AgentRunEvent
+from sqlalchemy import text
 from app.db.session import get_db
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -52,6 +53,27 @@ def get_run(run_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
         raise HTTPException(404, "Run not found")
     events = db.scalars(select(AgentRunEvent).where(AgentRunEvent.agent_run_id == run.id).order_by(AgentRunEvent.sequence_number)).all()
     return RunDetail(**RunResponse.model_validate(run).model_dump(), events=[EventResponse.model_validate(event) for event in events])
+
+
+@router.get("/{run_id}/replay")
+def replay_run(run_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
+    """Return the append-only safe facts for a visual, read-only replay."""
+    run = db.scalar(select(AgentRun.id).where(AgentRun.id == run_id, AgentRun.user_id == user_id))
+    if run is None:
+        raise HTTPException(404, "Run not found")
+    try:
+        rows = db.execute(text("""SELECT sequence, at, kind, step, reason, details
+            FROM run_journal WHERE run_id=:run_id ORDER BY sequence"""), {"run_id": run_id}).mappings().all()
+    except Exception as exc:
+        # Surface a useful setup message if the journal migration has not been applied.
+        if "run_journal" in str(exc):
+            raise HTTPException(503, "Run journal is unavailable; apply database migrations") from exc
+        raise
+    entries = [{"sequence": row["sequence"], "at": row["at"], "kind": row["kind"],
+                "step": row["step"], "reason": row["reason"], "details": row["details"]}
+               for row in rows]
+    return {"run_id": str(run_id), "recorded_from_trigger": bool(entries and entries[0]["kind"] == "Trigger"),
+            "entries": entries}
 
 
 @router.get("/{run_id}/live")

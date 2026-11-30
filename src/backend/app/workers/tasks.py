@@ -24,9 +24,11 @@ from app.integrations.gemini.job_requirements import description_text
 from app.integrations.local_embeddings import MODEL_KEY, embed_texts
 from app.integrations.gemini.project_profile import extract_project_suggestions
 from app.integrations.gmail.client import GmailClient, HistoryExpired, InvalidCredential
+from app.services.run_journal import workflow
 
 
 @celery_app.task(name="careeros.discover_jobs")
+@workflow
 def discover_jobs_task(run_id: str) -> None:
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
@@ -48,6 +50,7 @@ def discover_jobs_task(run_id: str) -> None:
 
 
 @celery_app.task(name="careeros.generate_resume")
+@workflow
 def generate_resume_task(run_id: str) -> None:
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
@@ -108,6 +111,7 @@ def generate_resume_task(run_id: str) -> None:
 
 
 @celery_app.task(name="careeros.scan_github")
+@workflow
 def scan_github_task(run_id: str) -> None:
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
@@ -194,6 +198,7 @@ def scan_github_task(run_id: str) -> None:
 
 
 @celery_app.task(name="careeros.extract_job_requirements")
+@workflow
 def extract_job_requirements_task(run_id: str) -> None:
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
@@ -252,6 +257,7 @@ def recover_pending_discovery() -> int:
 
 
 @celery_app.task(name="careeros.match_projects")
+@workflow
 def match_projects_task(run_id: str) -> None:
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
@@ -282,6 +288,7 @@ def match_projects_task(run_id: str) -> None:
 
 
 @celery_app.task(name="careeros.analyze_project")
+@workflow
 def analyze_project_task(run_id: str) -> None:
     with SessionLocal() as db:
         run = db.scalar(select(AgentRun).where(AgentRun.id == UUID(run_id)).with_for_update())
@@ -313,6 +320,7 @@ def analyze_project_task(run_id: str) -> None:
 
 
 @celery_app.task(name="careeros.sync_gmail")
+@workflow
 def sync_gmail_task(run_id: str) -> None:
     from app.services.applications import record_email_stage
     from app.services.email_classifier import classify_email
@@ -478,6 +486,7 @@ class PreparationInputError(ValueError):
 
 
 @celery_app.task(name="careeros.prepare_opportunity")
+@workflow
 def prepare_opportunity(run_id: str) -> None:
     from sqlalchemy import text
     from app.resume.compiler import compile_source, CompilationError

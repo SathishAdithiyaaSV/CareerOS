@@ -200,12 +200,15 @@ class Application(UUIDTimestampMixin, Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), index=True)
     status: Mapped[str] = mapped_column(String(40), default="DISCOVERED", index=True)
+    tracked: Mapped[bool] = mapped_column(Boolean, server_default="true", default=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ApplicationEvent(UUIDTimestampMixin, Base):
     __tablename__ = "application_events"
     application_id: Mapped[UUID] = mapped_column(ForeignKey("applications.id"), index=True)
+    email_message_id: Mapped[UUID | None] = mapped_column(ForeignKey("email_messages.id"), unique=True)
+    note: Mapped[str | None] = mapped_column(Text)
     previous_status: Mapped[str | None] = mapped_column(String(40))
     new_status: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(40), default="user")

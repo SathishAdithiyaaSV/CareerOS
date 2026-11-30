@@ -199,7 +199,7 @@ def owned_message(db: Session, user_id: UUID, message_id: UUID) -> EmailMessage:
 @router.post("/api/v1/email/reviews/{message_id}/confirm")
 def confirm_review(message_id: UUID, payload: ReviewConfirmation, user_id: UserId, db: Session = Depends(get_db)):
     message = owned_message(db, user_id, message_id)
-    application = db.scalar(select(Application).where(Application.id == payload.application_id, Application.user_id == user_id).with_for_update())
+    application = db.scalar(select(Application).where(Application.id == payload.application_id, Application.user_id == user_id, Application.tracked).with_for_update())
     if not application:
         raise HTTPException(404, "Application not found")
     if payload.status:

@@ -58,6 +58,18 @@ def test_api_transition_and_audit_commit_together():
             events = session.scalars(select(ApplicationEvent).where(ApplicationEvent.application_id == app_id)).all()
             audits = session.scalars(select(AuditEvent).where(AuditEvent.resource_id == app_id)).all()
             assert len(events) == len(audits) == 3
+            for stage in ["INTERVIEW", "ASSESSMENT", "INTERVIEW", "Team matching", "SELECTED"]:
+                response = client.patch(f"/api/v1/applications/{app_id}", json={
+                    "status": stage, "manual": True, "note": "Round update"})
+                assert response.status_code == 200
+            [tracked] = client.get("/api/v1/applications").json()
+            assert tracked["status"] == "SELECTED"
+            assert [e["stage"] for e in tracked["timeline"][:5]] == [
+                "SELECTED", "Team matching", "INTERVIEW", "ASSESSMENT", "INTERVIEW"]
+            assert tracked["timeline"][0]["details"] == ["Round update"]
+            assert client.delete(f"/api/v1/applications/{app_id}").status_code == 204
+            assert client.get("/api/v1/applications").json() == []
+            assert client.post("/api/v1/applications", json={"job_id": str(job_id)}).json()["id"] == app_id
         finally:
             app.dependency_overrides.clear()
             session.close()

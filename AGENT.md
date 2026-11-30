@@ -16,7 +16,7 @@ GitHub OAuth is available for public information with no requested scopes and en
 
 Greenhouse discovery is the exception: it accesses only a user-requested public board token through the documented read endpoint. It has no code path for submitting an application.
 
-Application status changes use the transition table in `services/applications.py`. Recording `APPLIED` requires an explicit confirmation flag. Each transition and its event commit in the same transaction, with a row lock to serialize concurrent updates.
+Application histories support explicit manual stages and stages inferred from matched recruiter emails. Manual submission updates require confirmation. Matched email stages use receipt time and a validated event type or a source-backed custom stage. The status and event commit together under the application lock. Untracked applications retain their histories and are excluded from the tracker and automatic matching.
 
 ## Workflow policy
 

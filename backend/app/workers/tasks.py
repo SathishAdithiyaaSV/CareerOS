@@ -305,6 +305,7 @@ def analyze_project_task(run_id: str) -> None:
 
 @celery_app.task(name="careeros.sync_gmail")
 def sync_gmail_task(run_id: str) -> None:
+    from app.services.applications import record_email_stage
     from app.services.email_classifier import classify_email
     from app.integrations.gemini.email_event import extract_email_event
     with SessionLocal() as db:
@@ -340,7 +341,7 @@ def sync_gmail_task(run_id: str) -> None:
                     if applications is None:
                         rows = db.execute(select(Application.id, Application.status, Job.company,
                             Job.title, Job.external_id, Job.location).join(Job, Job.id == Application.job_id)
-                            .where(Application.user_id == run.user_id).order_by(Application.id))
+                            .where(Application.user_id == run.user_id, Application.tracked).order_by(Application.id))
                         applications = [dict(row._mapping, id=str(row.id)) for row in rows]
                     checkpoint(db, run)
                     data = extract_email_event(message.subject, message.body, message.sender, applications)
@@ -354,8 +355,15 @@ def sync_gmail_task(run_id: str) -> None:
                 if message_id is not None:
                     added += 1
                     if analysis_status == "MATCHED":
-                        db.add(EmailApplicationLink(email_message_id=message_id,
-                            application_id=UUID(data["application_id"]), confirmed_by_user=False))
+                        app = db.scalar(select(Application).where(Application.id == UUID(data["application_id"]),
+                            Application.user_id == run.user_id, Application.tracked).with_for_update())
+                        stored = db.get(EmailMessage, message_id)
+                        if app:
+                            db.add(EmailApplicationLink(email_message_id=message_id, application_id=app.id, confirmed_by_user=False))
+                            record_email_stage(db, app, stored)
+                        else:
+                            stored.analysis_status = "UNMATCHED"
+                            stored.extracted_data = {**data, "application_id": None}
             checkpoint(db, run, lock=True)
             account.history_id, account.monitoring_started_at, account.last_sync_at = history_id, started_at, datetime.now(UTC)
             run.status, run.current_node, run.completed_at = "COMPLETED", "complete", datetime.now(UTC)

@@ -16,3 +16,11 @@ def test_extraction_requires_verbatim_evidence_and_fields():
 def test_evidence_accepts_mail_line_wrapping():
     result = EmailEvent(application_id=None, event="interview", evidence="invite you to interview")
     assert validate_event(result, "We invite you\r\n  to interview tomorrow.", [])["event"] == "interview"
+
+
+def test_only_verbatim_schedule_details_are_saved():
+    event = EmailEvent(application_id=None, event="other", stage_name="Team matching",
+                       evidence="Team matching begins", details=["Thursday at 10 AM IST", "Friday at noon"])
+    data = validate_event(event, "Team matching begins Thursday at 10 AM IST.", [])
+    assert data["stage_name"] == "Team matching"
+    assert data["details"] == ["Thursday at 10 AM IST"]

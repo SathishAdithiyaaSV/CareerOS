@@ -9,7 +9,7 @@ from app.services.job_discovery import upsert_job
 from app.db.models import Application, ApplicationEvent, AuditEvent
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user_id
@@ -65,6 +65,7 @@ def track_link(payload: JobLink, user_id: CurrentUserId, db: Session = Depends(g
                           resource_id=str(app_id), details={"source": "job_link"}))
     else:
         app_id = db.scalar(select(Application.id).where(Application.user_id == user_id, Application.job_id == job_id))
+    db.execute(update(Application).where(Application.id == app_id, ~Application.tracked).values(tracked=True))
     db.commit()
     return {"application_id": app_id, "job_id": job_id}
 
@@ -152,6 +153,9 @@ def interested(job_id: UUID, user_id: CurrentUserId, db: Session = Depends(get_d
                        .returning(Application.id))
     if app_id:
         db.add(ApplicationEvent(application_id=app_id, new_status="DISCOVERED", source="user"))
+    if not app_id:
+        db.execute(update(Application).where(Application.job_id == job_id, Application.user_id == user_id,
+                   ~Application.tracked).values(tracked=True))
     run = db.scalar(select(AgentRun).where(AgentRun.user_id == user_id,
         AgentRun.workflow_type == "opportunity_prep", AgentRun.input["job_id"].astext == str(job_id),
         AgentRun.status.in_(["PENDING", "COMPLETED"])).order_by(AgentRun.created_at.desc()).limit(1))

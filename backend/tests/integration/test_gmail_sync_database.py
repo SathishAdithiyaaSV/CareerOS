@@ -174,6 +174,11 @@ def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, catego
                 assert "private email content" not in str(message.extracted_data)
                 [item] = gmail_auth.recruitment_messages(user_id, session)
                 assert item["application_id"] == (application_id if expected == "MATCHED" else None)
+                if expected == "MATCHED":
+                    from app.api.applications import list_applications
+                    [app] = list_applications(user_id, session)
+                    assert app.status == "INTERVIEW"
+                    assert app.timeline[0].source == "email" and app.timeline[0].stage == app.status
                 assert item["bucket"] == {"MATCHED": "matched", "UNMATCHED": "unmatched", "CONSENT_REQUIRED": "unanalyzed"}[expected]
         finally:
             session.close()

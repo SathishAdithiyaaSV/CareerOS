@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import {Icon,pages} from './Icon'
+import {Calendar,type CalendarEvent} from './Calendar'
 import {OpportunityPrep} from './OpportunityPrep'
 
 type Job = {id:string; company:string; title:string; location:string|null; application_url:string; source:string}
@@ -19,6 +20,7 @@ function App() {
   const [token, setToken] = useState(sessionStorage.getItem('careeros-token') || '')
   const [email,setEmail]=useState(''), [password,setPassword]=useState(''), [name,setName]=useState('')
   const [register,setRegister]=useState(false), [page,setPage]=useState('Overview')
+  const [events,setEvents]=useState<CalendarEvent[]>([]),[calendarLoading,setCalendarLoading]=useState(true)
   const [jobs,setJobs]=useState<Job[]>([]), [apps,setApps]=useState<Application[]>([]), [runs,setRuns]=useState<Run[]>([])
   const [profile,setProfile]=useState<Profile|null>(null)
   const [jobLink,setJobLink]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('')
@@ -52,6 +54,7 @@ function App() {
     } finally { if(writing)setWrites(n=>n-1) }
   }
   async function refresh() {
+    if(page==='Calendar')void api<CalendarEvent[]>('/calendar').then(setEvents).catch(e=>setError(e.message))
     try { const [j,a,r,p,pr,re,gh,repo,monitor,ma,mr]=await Promise.all([api<Job[]>('/jobs'),api<Application[]>('/applications'),api<Run[]>('/runs'),api<Profile>('/profile'),api<Project[]>('/projects'),api<Resume[]>('/resumes'),api<{connected:boolean;login:string|null}>('/profile/github'),api<Repository[]>('/projects/repositories'),api<{enabled:boolean;pending_runs:number;job_boards:string[];github_daily:boolean}>('/monitoring/config'),api<MailAccount>('/email/account'),api<RecruitmentEmail[]>('/email/messages')]); setJobs(j);setApps(a);setRuns(r);setProfile(p);setProjects(pr);setResumes(re);setGithub(gh);setRepositories(repo);setMonitoring(monitor);setHourlyJobs(monitor.job_boards.length>0);setGithubDaily(monitor.github_daily);setMail(ma);setMessages(mr);setError('') } catch(e){setError((e as Error).message)}
   }
   const lastDiscovery=runs.find(r=>r.workflow_type==='job_discovery')
@@ -88,6 +91,19 @@ function App() {
     const timer=window.setInterval(load,5000)
     return ()=>{active=false;window.clearInterval(timer)}
   },[token,page])
+  useEffect(()=>{
+    if(!token || page!=='Calendar')return
+    let active=true
+    let timer:number
+    setEvents([]);setCalendarLoading(true)
+    const load=async()=>{
+      try{const data=await api<CalendarEvent[]>('/calendar');if(active)setEvents(data)}
+      catch(e){if(active)setError((e as Error).message)}
+      finally{if(active){setCalendarLoading(false);timer=window.setTimeout(load,5000)}}
+    }
+    void load()
+    return ()=>{active=false;window.clearTimeout(timer)}
+  },[token,page])
   async function authenticate(e:React.FormEvent) {e.preventDefault();setSubmitting(true);try{const result=await api<{access_token:string}>(register?'/auth/register':'/auth/login',{method:'POST',body:JSON.stringify(register?{email,password,name:name || null}:{email,password})});sessionStorage.setItem('careeros-token',result.access_token);setToken(result.access_token);setPassword('');setError('')}catch(e){setError((e as Error).message)}finally{setSubmitting(false)}}
   async function action(fn:()=>Promise<unknown>, success:string){try{setError('');await fn();setNotice(success);await refresh()}catch(e){setError((e as Error).message)}}
   async function download(id:string, format:'download'|'source') {try{const response=await fetch(`/api/v1/resumes/${id}/${format}`,{headers:{Authorization:`Bearer ${token}`}});if(!response.ok)throw new Error(`Download failed (${response.status})`);const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download=format==='source'?'resume.tex':'resume.pdf';link.click();URL.revokeObjectURL(url)}catch(e){setError((e as Error).message)}}
@@ -112,6 +128,7 @@ function App() {
     }}><input type="url" required aria-label="Job posting URL" placeholder="Paste a job posting URL" value={jobLink} onChange={e=>setJobLink(e.target.value)}/><button className="primary" disabled={linkSubmitting} aria-busy={linkSubmitting}>{linkSubmitting?'Tracking…':'Track job'}</button></form></section></div><section className="card space"><div className="section-head"><h2>All opportunities</h2><span className="badge">{jobs.length} {jobs.length===1?'role':'roles'}</span></div>{jobs.map(j=><div key={j.id} className="opportunity"><div className="row"><div><strong><a href={j.application_url} target="_blank" rel="noreferrer">{j.title}</a></strong><p>{j.company} · {j.location || 'Location not specified'}</p></div>
     <button className="interest" aria-expanded={interestedJob===j.id} onClick={()=>setInterestedJob(interestedJob===j.id?'':j.id)}><Icon name={interestedJob===j.id?'Close':'Spark'}/>{interestedJob===j.id?'Close details':'I’m interested'}</button></div>
     {interestedJob===j.id&&<OpportunityPrep jobId={j.id} token={token} onTracked={()=>void refresh()}/>}</div>)}{!jobs.length&&<p className="empty">No opportunities found yet.</p>}</section></>}
+  {page==='Calendar'&&<Calendar events={events} loading={calendarLoading}/>}
   {page==='Applications'&&<>{apps.map(app=><ApplicationCard key={app.id} app={app}
     update={async(status,note)=>{const next=await api<Application>(`/applications/${app.id}`,{method:'PATCH',body:JSON.stringify({status,note,manual:true,confirmed:true})});setApps(prev=>prev.map(a=>a.id===app.id?{...a,status:next.status}:a));await refresh()}}
     untrack={async()=>{await api(`/applications/${app.id}`,{method:'DELETE'});setApps(prev=>prev.filter(a=>a.id!==app.id))}}/>)}

@@ -35,3 +35,20 @@ def test_link_validation_and_html_button():
     assert validate_event(event, body, [])["schedules"][0]["url"] is None
     item.when = "next Friday"
     assert "schedules" not in validate_event(event, body, [])
+
+
+def test_assigned_slot_survives_confirmation_request_and_split_quotes():
+    from app.services.calendar_schedule import labelled_schedule
+
+    lines = ["Date: December 7, 2026 (Monday)", "Time: 2:30 PM – 3:30 PM IST",
+             "Interview Round: Technical Interview – Round 1", "Kindly confirm your availability."]
+    legacy = labelled_schedule("interview", lines)
+    assert legacy["day"] == "2026-12-07" and legacy["round_name"] == "Technical Interview – Round 1"
+    assert "2:30 PM – 3:30 PM IST" in legacy["when"]
+    assert labelled_schedule("interview", ["Tentative dates", *lines]) is None
+    result = EmailEvent(event="interview", application_id=None, evidence="Kindly confirm your availability.")
+    assert validate_event(result, "\n".join(lines), [])["schedules"] == [legacy]
+    result.schedules = [Schedule(kind="interview", action="scheduled", day="2026-12-07",
+                                 when="December 7, 2026", time_excerpt="2:30 PM – 3:30 PM IST")]
+    schedule, = validate_event(result, "\n".join(lines), [])["schedules"]
+    assert schedule["when"] == legacy["when"]

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user_id
 from app.db.models import Application, EmailAccount, EmailApplicationLink, EmailMessage, Job
 from app.db.session import get_db
+from app.services.calendar_schedule import labelled_schedule
 
 router = APIRouter(tags=["calendar"])
 
@@ -74,13 +75,19 @@ def calendar(user_id: Annotated[UUID, Depends(get_current_user_id)], db: Session
         .outerjoin(EmailApplicationLink, EmailApplicationLink.email_message_id == EmailMessage.id)
         .outerjoin(Application, Application.id == EmailApplicationLink.application_id).outerjoin(Job, Job.id == Application.job_id)
         .where(EmailAccount.user_id == user_id, EmailMessage.classification == "JOB_RELATED",
-               EmailMessage.extracted_data.has_key("schedules"),
+               (EmailMessage.extracted_data.has_key("schedules") |
+                EmailMessage.extracted_data["event"].astext.in_(["interview", "assessment"])),
                Application.id.is_(None) | ((Application.user_id == user_id) & Application.tracked))
         .order_by(EmailMessage.received_at.asc().nullslast(), EmailMessage.id))
     updates = []
     for message, app, job in rows:
         data = message.extracted_data
-        for index, item in enumerate(data["schedules"]):
+        schedules = data.get("schedules", [])
+        if not any(item.get("day") for item in schedules):
+            recovered = labelled_schedule(data.get("event"), data.get("details", []))
+            if recovered:
+                schedules = [*schedules, recovered]
+        for index, item in enumerate(schedules):
             updates.append(dict(item, id=f"{message.id}-{index}", received=message.received_at or message.created_at,
                 thread=message.provider_thread_id, app=app.id if app else None,
                 company=job.company if job else data.get("company"), title=job.title if job else data.get("role")))

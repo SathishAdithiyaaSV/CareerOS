@@ -2,6 +2,7 @@ import {ResumeProfile,type Profile} from './ResumeProfile'
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
+import {Landing} from './Landing'
 import {Icon,pages} from './Icon'
 import {Calendar,type CalendarEvent} from './Calendar'
 import {OpportunityPrep} from './OpportunityPrep'
@@ -19,7 +20,14 @@ type RecruitmentEmail = {id:string; sender:string|null; subject:string|null; rec
 function App() {
   const [token, setToken] = useState(sessionStorage.getItem('careeros-token') || '')
   const [email,setEmail]=useState(''), [password,setPassword]=useState(''), [name,setName]=useState('')
-  const [register,setRegister]=useState(false), [page,setPage]=useState('Overview')
+  const [publicRoute,setPublicRoute]=useState(window.location.hash)
+  const register=publicRoute==='#register'
+  const [page,setPage]=useState('Overview')
+  useEffect(()=>{
+    const navigate=()=>{setPublicRoute(window.location.hash);setPassword('');setError('')}
+    window.addEventListener('hashchange',navigate)
+    return ()=>window.removeEventListener('hashchange',navigate)
+  },[])
   const [events,setEvents]=useState<CalendarEvent[]>([]),[calendarLoading,setCalendarLoading]=useState(true)
   const [jobs,setJobs]=useState<Job[]>([]), [apps,setApps]=useState<Application[]>([]), [runs,setRuns]=useState<Run[]>([])
   const [profile,setProfile]=useState<Profile|null>(null)
@@ -46,7 +54,7 @@ function App() {
     try {
     const response = await fetch('/api/v1'+path,{...options,headers:{'Content-Type':'application/json',...(token ? {Authorization:`Bearer ${token}`} : {}),...options.headers}})
     if (response.status===401 && token && sessionStorage.getItem('careeros-token')===token) {
-      sessionStorage.removeItem('careeros-token'); setToken(''); throw new Error('Your session expired. Sign in again.')
+      sessionStorage.removeItem('careeros-token'); history.replaceState(null,'','#sign-in');setPublicRoute('#sign-in'); setToken(''); throw new Error('Your session expired. Sign in again.')
     }
     if (!response.ok) { const body=await response.json().catch(()=>({})); throw new Error(typeof body.detail==='string'?body.detail:`Request failed (${response.status})`) }
     if (response.status === 204) return undefined as T
@@ -104,10 +112,11 @@ function App() {
     void load()
     return ()=>{active=false;window.clearTimeout(timer)}
   },[token,page])
-  async function authenticate(e:React.FormEvent) {e.preventDefault();setSubmitting(true);try{const result=await api<{access_token:string}>(register?'/auth/register':'/auth/login',{method:'POST',body:JSON.stringify(register?{email,password,name:name || null}:{email,password})});sessionStorage.setItem('careeros-token',result.access_token);setToken(result.access_token);setPassword('');setError('')}catch(e){setError((e as Error).message)}finally{setSubmitting(false)}}
+  async function authenticate(e:React.FormEvent) {e.preventDefault();setSubmitting(true);try{const result=await api<{access_token:string}>(register?'/auth/register':'/auth/login',{method:'POST',body:JSON.stringify(register?{email,password,name:name || null}:{email,password})});sessionStorage.setItem('careeros-token',result.access_token);history.replaceState(null,'',location.pathname+location.search);setPublicRoute('');setPage('Overview');setToken(result.access_token);setPassword('');setError('')}catch(e){setError((e as Error).message)}finally{setSubmitting(false)}}
   async function action(fn:()=>Promise<unknown>, success:string){try{setError('');await fn();setNotice(success);await refresh()}catch(e){setError((e as Error).message)}}
   async function download(id:string, format:'download'|'source') {try{const response=await fetch(`/api/v1/resumes/${id}/${format}`,{headers:{Authorization:`Bearer ${token}`}});if(!response.ok)throw new Error(`Download failed (${response.status})`);const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download=format==='source'?'resume.tex':'resume.pdf';link.click();URL.revokeObjectURL(url)}catch(e){setError((e as Error).message)}}
-  if(!token) return <main className="auth"><div className="auth-card"><div className="brand"><span className="mark">C</span> CareerOS</div><h1>{register?'Create your account':'Sign in'}</h1><form onSubmit={authenticate}>{register&&<label>Name<input value={name} onChange={e=>setName(e.target.value)} autoComplete="name"/></label>}<label>Email<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email"/></label><label>Password<input type="password" required minLength={register?12:1} value={password} onChange={e=>setPassword(e.target.value)} autoComplete={register?'new-password':'current-password'}/></label>{error&&<p className="error" role="alert">{error}</p>}<button className="primary" disabled={submitting} aria-busy={submitting}>{submitting?'Please wait…':register?'Create account':'Sign in'}</button></form><button className="text-button" onClick={()=>setRegister(!register)}>{register?'Already have an account? Sign in':'New here? Create an account'}</button></div></main>
+  if(!token && !register && publicRoute!=='#sign-in')return <Landing/>
+  if(!token) return <main className="auth"><div className="auth-card"><a className="brand" href="#" aria-label="CareerOS home"><span className="mark">C</span> CareerOS</a><h1>{register?'Create your account':'Sign in'}</h1><form onSubmit={authenticate}>{register&&<label>Name<input value={name} onChange={e=>setName(e.target.value)} autoComplete="name"/></label>}<label>Email<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email"/></label><label>Password<input type="password" required minLength={register?12:1} value={password} onChange={e=>setPassword(e.target.value)} autoComplete={register?'new-password':'current-password'}/></label>{error&&<p className="error" role="alert">{error}</p>}<button className="primary" disabled={submitting} aria-busy={submitting}>{submitting?'Please wait…':register?'Create account':'Sign in'}</button></form><a className="text-button" href={register?'#sign-in':'#register'}>{register?'Already have an account? Sign in':'New here? Create an account'}</a></div></main>
   const activeApps=apps.filter(a=>!['REJECTED','WITHDRAWN','EXPIRED','ACCEPTED','SELECTED'].includes(a.status))
   const scanRuns=runs.filter(r=>r.workflow_type==='github_scan')
   const pendingScans=scanRuns.filter(r=>['PENDING','RUNNING'].includes(r.status))

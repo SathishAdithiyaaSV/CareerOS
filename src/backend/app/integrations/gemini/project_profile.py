@@ -1,4 +1,5 @@
 """Extract reviewable project facts from a public repository README."""
+from app.services.live_monitor import generate
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -34,7 +35,7 @@ def extract_project_suggestions(readme: str) -> ProjectSuggestions:
               "Include no unsupported metrics, technologies, or claims. For each statement supply an exact "
               "contiguous supporting quotation. Return only statements for human review.\n\nREADME:\n" + readme)
     with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=60000)) as client:
-        response = client.models.generate_content(model=settings.gemini_model, contents=prompt,
+        response = generate(client, "Extract reviewable evidence from the repository README.", model=settings.gemini_model, contents=prompt,
             config=types.GenerateContentConfig(response_mime_type="application/json", response_json_schema=provider_schema(ProjectSuggestions.model_json_schema())))
     if not response.text:
         raise ValueError("Gemini returned an empty response")

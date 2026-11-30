@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
 from app.db.models import AgentRun, AgentRunEvent, Application, AuditEvent, EmailAccount, EmailApplicationLink, EmailMessage, GitHubConnection, Job, JobEmbedding, JobExtraction, MonitoringControl, Project, ProjectEmbedding, ProjectEvidence, Repository, ResumeVersion, User
+from app.services.live_monitor import emit
 from app.db.session import SessionLocal
 from app.services.skill_matching import DRAFT_FORMAT, rank_projects, index_skills, project_source
 from app.services.job_discovery import discover_sources
@@ -33,6 +34,7 @@ def discover_jobs_task(run_id: str) -> None:
             return
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Fetch current openings from the requested sources.")
             discover_sources(db, run, run.input["board_tokens"])
         except WorkCancelled:
             acknowledge_cancellation(db, UUID(run_id))
@@ -53,6 +55,7 @@ def generate_resume_task(run_id: str) -> None:
             return
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Load confirmed evidence and prepare a new résumé version.")
             run.started_at = datetime.now(UTC)
             run.current_node = "compile_resume"
             user = db.scalar(select(User).where(User.id == run.user_id).with_for_update())
@@ -113,6 +116,7 @@ def scan_github_task(run_id: str) -> None:
         client = None
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Refresh the repository inventory and skill evidence.")
             connection = db.scalar(select(GitHubConnection).where(GitHubConnection.user_id == run.user_id).with_for_update())
             if not connection:
                 raise ValueError("GitHub is not connected")
@@ -120,6 +124,7 @@ def scan_github_task(run_id: str) -> None:
                 raise WorkCancelled()
             token = Fernet(get_settings().token_encryption_key.encode()).decrypt(connection.encrypted_token.encode()).decode()
             client = GitHubClient(token=token)
+            emit("Tool", "GitHub", "List eligible owned public repositories.")
             repositories, truncated = client.list_owned_public_repositories(connection.github_user_id)
             run.started_at = datetime.now(UTC)
             run.current_node = "scan_repositories"
@@ -127,6 +132,7 @@ def scan_github_task(run_id: str) -> None:
             for sequence, repository in enumerate(repositories, start=1):
                 checkpoint(db, run)
                 try:
+                    emit("Tool", "GitHub README", f"Read project evidence for repository {sequence} of {len(repositories)}.")
                     evidence = client.fetch_evidence(repository.owner, repository.name)
                     if evidence.full_name.casefold() != f"{repository.owner}/{repository.name}".casefold():
                         raise ValueError("Repository identity changed during scan")
@@ -195,6 +201,7 @@ def extract_job_requirements_task(run_id: str) -> None:
             return
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Analyze the requested job description.")
             job = db.get(Job, UUID(run.input["job_id"]))
             if job is None or not job.description:
                 raise ValueError("Job description is unavailable")
@@ -252,6 +259,7 @@ def match_projects_task(run_id: str) -> None:
             return
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Rank project evidence against the role.")
             job = db.get(Job, UUID(run.input["job_id"]))
             if job is None or not job.description:
                 raise ValueError("Job description unavailable")
@@ -281,6 +289,7 @@ def analyze_project_task(run_id: str) -> None:
             return
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Review the selected repository README.")
             repo = db.scalar(select(Repository).where(Repository.id == UUID(run.input["repository_id"]), Repository.user_id == run.user_id))
             if not repo or not repo.readme_text:
                 raise ValueError("Repository README unavailable")
@@ -317,6 +326,7 @@ def sync_gmail_task(run_id: str) -> None:
         attempted_credential = None
         try:
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Check the connected account for new recruiting messages.")
             account = db.scalar(select(EmailAccount).where(EmailAccount.user_id == run.user_id).with_for_update())
             if not account or not account.active:
                 raise ValueError("Gmail is not connected")
@@ -325,6 +335,7 @@ def sync_gmail_task(run_id: str) -> None:
             refresh = Fernet(get_settings().token_encryption_key.encode()).decrypt(account.encrypted_refresh_token.encode()).decode()
             client = GmailClient(refresh)
             run.started_at, run.current_node = datetime.now(UTC), "gmail_classification"
+            emit("Tool", "Gmail history", "Read eligible incoming messages since the saved checkpoint.")
             messages, history_id, started_at, baseline_created = client.fetch_changes(account.history_id, account.monitoring_started_at, on_step=lambda: checkpoint(db, run))
             added = ignored = 0
             applications = None
@@ -332,8 +343,10 @@ def sync_gmail_task(run_id: str) -> None:
                 checkpoint(db, run)
                 if db.scalar(select(EmailMessage.id).where(EmailMessage.email_account_id == account.id, EmailMessage.provider_message_id == message.message_id)):
                     continue
+                emit("Tool", "Local email classifier", "Determine whether this message is recruitment-related.")
                 result = classify_email(message.subject, message.body)
                 if result.category != "JOB_RELATED" or not message.body:
+                    emit("Decision", "Skip message", "Message did not pass the local classification and body checks.")
                     ignored += 1
                     continue
                 data, analysis_status = None, "CONSENT_REQUIRED"
@@ -345,6 +358,7 @@ def sync_gmail_task(run_id: str) -> None:
                         applications = [dict(row._mapping, id=str(row.id)) for row in rows]
                     checkpoint(db, run)
                     data = extract_email_event(message.subject, message.body, message.sender, applications, message.received_at)
+                    emit("Decision", "Application matching", "Matched a tracked application." if data["application_id"] else "Filed the message as unmatched.")
                     analysis_status = "MATCHED" if data["application_id"] else "UNMATCHED"
                 statement = insert(EmailMessage).values(email_account_id=account.id, provider_message_id=message.message_id,
                     provider_thread_id=message.thread_id, sender=message.sender, subject=message.subject,
@@ -485,6 +499,7 @@ def prepare_opportunity(run_id: str) -> None:
 
         def stage(name):
             checkpoint(db, run)
+            emit("Step", "Workflow started", "Prepare the selected role and its tailored résumé.")
             with SessionLocal() as progress:
                 state = progress.get(AgentRun, run.id)
                 state.started_at = state.started_at or datetime.now(UTC)
@@ -496,6 +511,7 @@ def prepare_opportunity(run_id: str) -> None:
             stage("Analyzing job description")
             description = job.description or job.title
             if job.source == "google" and job.application_url.startswith(GOOGLE):
+                emit("Tool", "Google Careers", "Read the full posting before extracting requirements.")
                 detail = import_link(job.application_url)
                 description = detail.description or description
             source = description_text(description)
@@ -504,6 +520,7 @@ def prepare_opportunity(run_id: str) -> None:
                 JobExtraction.job_id == job.id, JobExtraction.source_hash == job.content_hash)
                 .order_by(JobExtraction.created_at.desc()).limit(1)) if description == job.description else None
             if extraction:
+                emit("Decision", "Reuse requirements", "An extraction already exists for this job content.")
                 requirements = extraction.requirements["requirements"]
             else:
                 requirements = extract_requirements(description).model_dump()["requirements"]
@@ -520,6 +537,7 @@ def prepare_opportunity(run_id: str) -> None:
                     scan_github_task.run(str(scan.id))
             ranked = rank_projects(db, run.user_id, job, source, embed_texts, lambda: checkpoint(db, run), SessionLocal, include_nearest=True)
             selected = ranked[:3]
+            emit("Decision", "Project selection", f"Selected {len(selected)} projects ranked by skill coverage and proximity.")
             if not selected:
                 raise PreparationInputError("Cannot prepare a résumé without indexed project evidence and job skills. Check the GitHub sync and job description, then retry.")
             stage("Writing tailored project bullets")

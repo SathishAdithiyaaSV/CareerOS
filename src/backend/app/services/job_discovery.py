@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.services.live_monitor import emit
 from app.db.models import AgentRun, AgentRunEvent, Job
 from app.integrations.greenhouse.client import GreenhouseClient, NormalizedJob
 from app.services.monitoring import checkpoint
@@ -33,13 +34,17 @@ def discover_sources(db: Session, run: AgentRun, board_tokens: list[str]) -> Age
         for sequence, token in enumerate(board_tokens, start=1):
             checkpoint(db, run)
             try:
+                source = {"google": "Google Careers", "lever_palantir": "Lever", "ashby_openai": "Ashby"}.get(token, "Greenhouse")
+                emit("Tool", source, "Read public postings from this discovery source.")
                 jobs = list_source(token, client)
                 with db.begin_nested():
                     for job in jobs:
                         upsert_job(db, job)
+                emit("Decision", source, f"Processed {len(jobs)} postings using their source IDs to avoid duplicates.")
                 discovered += len(jobs)
                 db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_completed", payload={"source": token, "board": token, "received": len(jobs)}))
             except Exception as error:
+                emit("Decision", source, "Source failed. Continue with remaining boards.")
                 failures.append(token)
                 db.add(AgentRunEvent(agent_run_id=run.id, sequence_number=sequence, event_type="source_failed", payload={"source": token, "board": token, "error": str(error)[:300]}))
         run.status = "COMPLETED" if not failures else "COMPLETED_WITH_ERRORS"

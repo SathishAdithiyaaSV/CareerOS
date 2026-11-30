@@ -7,6 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
+from app.services.live_monitor import emit
 from app.core.config import get_settings
 from app.db.models import IndexedSkill, Project, ProjectEvidence, Repository, SkillIndex, UserProfile
 from app.integrations.gemini.skills import extract_skills
@@ -25,6 +26,7 @@ def index_skills(db, kind, source_id, source, encode):
     new_id = db.scalar(stmt.on_conflict_do_nothing(index_elements=[column]).returning(SkillIndex.id))
     index = db.scalar(select(SkillIndex).where(column == source_id).with_for_update())
     if new_id is None and index.fingerprint == fingerprint:
+        emit("Decision", "Reuse skill index", "Source and model fingerprint match the stored index.")
         return index.id
     skills = extract_skills(kind, source) if source.strip() else []
     vectors = encode([name for name, _ in skills]) if skills else []
@@ -86,6 +88,7 @@ def rank_projects(db, user_id, job, jd, encode, check=lambda: None, cache_sessio
     if not include_nearest:
         best_pairs = best_pairs.where(pairs.c.distance <= 1 - MIN_SKILL_COSINE)
     candidates = defaultdict(list)
+    emit("Tool", "PostgreSQL · pgvector", "Compare each required skill with the closest demonstrated project skills.")
     for row in db.execute(best_pairs.order_by(pairs.c.distance, pairs.c.required)):
         candidates[row.project_index].append({"required": row.required, "demonstrated": row.demonstrated,
             "similarity": round(1-row.distance, 4), "evidence": row.evidence})

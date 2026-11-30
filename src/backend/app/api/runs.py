@@ -52,3 +52,30 @@ def get_run(run_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
         raise HTTPException(404, "Run not found")
     events = db.scalars(select(AgentRunEvent).where(AgentRunEvent.agent_run_id == run.id).order_by(AgentRunEvent.sequence_number)).all()
     return RunDetail(**RunResponse.model_validate(run).model_dump(), events=[EventResponse.model_validate(event) for event in events])
+
+
+@router.get("/{run_id}/live")
+def live_run(run_id: UUID, user_id: UserId, db: Session = Depends(get_db)):
+    from redis import RedisError
+    from app.services.live_monitor import keys, store
+    import json
+
+    if not db.scalar(select(AgentRun.id).where(AgentRun.id == run_id, AgentRun.user_id == user_id)):
+        raise HTTPException(404, "Run not found")
+    summary_key, events_key = keys(run_id)
+    try:
+        with store().pipeline() as pipe:
+            pipe.hgetall(summary_key)
+            pipe.lrange(events_key, 0, 99)
+            summary, events = pipe.execute()
+    except RedisError:
+        raise HTTPException(503, "Live telemetry is temporarily unavailable")
+    return {"summary": summary, "events": [json.loads(entry) for entry in events]}
+
+
+@router.get("/monitor/recent")
+def monitor_runs(user_id: UserId, db: Session = Depends(get_db)):
+    rows = db.execute(select(AgentRun.id, AgentRun.workflow_type, AgentRun.status,
+        AgentRun.current_node, AgentRun.created_at).where(AgentRun.user_id == user_id)
+        .order_by(AgentRun.status.in_(["PENDING", "RUNNING"]).desc(), AgentRun.created_at.desc()).limit(100))
+    return [dict(row._mapping) for row in rows]

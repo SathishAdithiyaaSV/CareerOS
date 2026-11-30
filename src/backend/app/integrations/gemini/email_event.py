@@ -5,6 +5,7 @@ from datetime import date, datetime
 from urllib.parse import urlsplit
 from typing import Literal
 
+from app.services.live_monitor import generate
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -131,7 +132,7 @@ def extract_email_event(subject: str | None, body: str, sender: str | None, appl
                "Do not invent a date if ambiguous. Message receipt time: " + (received_at.isoformat() if received_at else "unknown"))
     with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=60000)) as client:
         for attempt in range(2):
-            response = client.models.generate_content(model=settings.gemini_model, contents=prompt,
+            response = generate(client, "Identify the recruiting event and its application.", model=settings.gemini_model, contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json",
                     response_json_schema=provider_schema(EmailEvent.model_json_schema())))
             try:

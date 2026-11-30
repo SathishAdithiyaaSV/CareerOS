@@ -1,5 +1,6 @@
 import json
 import re
+from app.services.live_monitor import generate
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -31,7 +32,7 @@ def extract_skills(kind, source):
                       http_options=types.HttpOptions(timeout=60000, retry_options=types.HttpRetryOptions(
                           attempts=4, initial_delay=8, max_delay=45, http_status_codes=[429, 503]))) as client:
         for attempt in range(2):
-            response = client.models.generate_content(model=settings.gemini_model, contents=json.dumps(source),
+            response = generate(client, "Extract source-backed skills for semantic indexing.", model=settings.gemini_model, contents=json.dumps(source),
                 config=types.GenerateContentConfig(system_instruction=instruction, response_mime_type="application/json",
                     response_json_schema=provider_schema(Skills.model_json_schema())))
             parsed = Skills.model_validate_json(response.text or "").skills

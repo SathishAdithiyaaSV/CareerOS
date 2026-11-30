@@ -2,6 +2,7 @@
 from functools import lru_cache
 import math
 
+from app.services.live_monitor import emit
 from app.core.config import get_settings
 
 MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
@@ -25,6 +26,7 @@ def _model():
 def embed_texts(texts: list[str]) -> list[list[float]]:
     if not texts or any(not text.strip() or len(text) > 12000 for text in texts):
         raise ValueError("Embedding text is empty or exceeds the size limit")
+    emit("Tool", "Local MiniLM", f"Embed {len(texts)} skill names for vector comparison.")
     vectors = _model().encode(texts, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
     output = [row.tolist() for row in vectors]
     if any(len(row) != DIMENSION or not all(math.isfinite(value) for value in row) for row in output):

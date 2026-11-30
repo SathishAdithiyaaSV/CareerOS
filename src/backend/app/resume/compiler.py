@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pypdf import PdfReader
 
+from app.services.live_monitor import emit
 from app.resume.content import ResumeContent
 from app.resume.latex_renderer import render_resume
 
@@ -27,6 +28,7 @@ def compile_resume(content: ResumeContent, approved_evidence: dict[str, str], ti
 def compile_source(tex: str, timeout_seconds: int = 35) -> bytes:
     if not 0 < len(tex.encode()) <= 128_000:
         raise CompilationError("LaTeX source must be between 1 and 128,000 bytes")
+    emit("Tool", "LaTeX compiler", "Compile the résumé to PDF in the isolated local container.")
     container_name = f"careeros-resume-{uuid4().hex}"
     with tempfile.TemporaryDirectory(prefix="careeros-resume-") as directory:
         path = Path(directory)

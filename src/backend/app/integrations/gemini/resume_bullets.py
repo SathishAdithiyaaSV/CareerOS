@@ -2,6 +2,7 @@
 import json
 import re
 
+from app.services.live_monitor import generate
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field, field_validator
@@ -75,7 +76,7 @@ def draft_bullets(title, description, projects):
     with genai.Client(api_key=settings.gemini_api_key.get_secret_value(),
                       http_options=types.HttpOptions(timeout=60000)) as client:
         for attempt in range(2):
-            response = client.models.generate_content(model=settings.gemini_model,
+            response = generate(client, "Draft job-specific bullets using selected project passages.", model=settings.gemini_model,
                 contents=json.dumps(data, ensure_ascii=False),
                 config=types.GenerateContentConfig(system_instruction=instructions,
                     response_mime_type="application/json", response_json_schema=provider_schema(Draft.model_json_schema())))

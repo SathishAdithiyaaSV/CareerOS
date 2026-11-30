@@ -344,7 +344,7 @@ def sync_gmail_task(run_id: str) -> None:
                             .where(Application.user_id == run.user_id, Application.tracked).order_by(Application.id))
                         applications = [dict(row._mapping, id=str(row.id)) for row in rows]
                     checkpoint(db, run)
-                    data = extract_email_event(message.subject, message.body, message.sender, applications)
+                    data = extract_email_event(message.subject, message.body, message.sender, applications, message.received_at)
                     analysis_status = "MATCHED" if data["application_id"] else "UNMATCHED"
                 statement = insert(EmailMessage).values(email_account_id=account.id, provider_message_id=message.message_id,
                     provider_thread_id=message.thread_id, sender=message.sender, subject=message.subject,

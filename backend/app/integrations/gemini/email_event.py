@@ -1,5 +1,8 @@
 """Extract reviewable recruitment hints; message text is never persisted."""
 import json
+import re
+from datetime import date, datetime
+from urllib.parse import urlsplit
 from typing import Literal
 
 from google import genai
@@ -10,7 +13,17 @@ from app.core.config import get_settings
 from app.integrations.gemini.job_requirements import provider_schema
 
 
+class Schedule(BaseModel):
+    kind: Literal["interview", "assessment"]
+    action: Literal["scheduled", "rescheduled", "link"]
+    day: str | None = Field(default=None, description="Scheduled local date YYYY-MM-DD, or OA deadline date")
+    when: str | None = Field(default=None, max_length=250, description="Exact excerpt with date, time and timezone if stated")
+    round_name: str | None = Field(default=None, max_length=100, description="Exact round name or number if given")
+    url: str | None = Field(default=None, max_length=3000, description="Exact HTTPS meeting or assessment URL")
+
+
 class EmailEvent(BaseModel):
+    schedules: list[Schedule] = Field(default_factory=list, max_length=12)
     application_id: str | None = Field(description="Exact candidate application ID, or null for no clear match")
     event: Literal["confirmation", "assessment", "interview", "rejection", "offer", "information_request", "recruiter_outreach", "selection", "other"]
     company: str | None = Field(default=None, max_length=200)
@@ -40,10 +53,31 @@ def validate_event(result: EmailEvent, text: str, applications: list[dict]) -> d
         data.pop("details")
     if result.event != "other" or not result.stage_name or result.stage_name not in source:
         data.pop("stage_name")
+    data.pop("schedules")
+    urls = set(re.findall(r"https://[^\s<>\"']+", text))
+    urls.update(url.rstrip(".,;!)") for url in list(urls))
+    for item in result.schedules:
+        schedule = item.model_dump()
+        for key in ("when", "round_name"):
+            val = " ".join((schedule[key] or "").split())
+            schedule[key] = val if val and val in source else None
+        try:
+            parsed = urlsplit(item.url or "")
+            valid_url = parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password
+        except ValueError:
+            valid_url = False
+        schedule["url"] = item.url if valid_url and item.url in urls else None
+        if item.day:
+            try:
+                schedule["day"] = date.fromisoformat(item.day).isoformat() if schedule["when"] else None
+            except ValueError:
+                schedule["day"] = None
+        if schedule["day"] or schedule["url"]:
+            data.setdefault("schedules", []).append(schedule)
     return data
 
 
-def extract_email_event(subject: str | None, body: str, sender: str | None, applications: list[dict]) -> dict:
+def extract_email_event(subject: str | None, body: str, sender: str | None, applications: list[dict], received_at: datetime | None = None) -> dict:
     text = f"From: {sender or ''}\nSubject: {subject or ''}\nEmail: {body}"
     settings = get_settings()
     key = settings.gemini_api_key.get_secret_value()
@@ -59,6 +93,13 @@ def extract_email_event(subject: str | None, body: str, sender: str | None, appl
               "Include any statement that scheduling details will follow or that someone will contact the applicant. Retain relative dates exactly. Exclude signatures, credentials and private meeting links. "
               "Each supplied company, role and requisition_id must be copied exactly from the email. "
               "Copy a short exact phrase (3 to 8 consecutive words) from the email as evidence. Preserve spelling and punctuation.\nApplications: " + json.dumps(applications) + "\nEmail:\n" + text)
+    prompt += ("\nExtract schedules for confirmed interviews or online assessments, including OA deadlines. "
+               "Include one item per session. Return an empty list for shortlisting, availability requests, "
+               "tentative options or promises to schedule later. For a join/test link alone use action link "
+               "and its specific round if known. Include only the actual meeting or assessment URL. "
+               "Use rescheduled only when an existing booking moves. Preserve the time and timezone as written "
+               "in the when excerpt. Interpret relative dates using the message receipt time and stated timezone. "
+               "Do not invent a date if ambiguous. Message receipt time: " + (received_at.isoformat() if received_at else "unknown"))
     with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=60000)) as client:
         response = client.models.generate_content(model=settings.gemini_model, contents=prompt,
             config=types.GenerateContentConfig(response_mime_type="application/json", response_json_schema=provider_schema(EmailEvent.model_json_schema())))

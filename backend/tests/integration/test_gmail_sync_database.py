@@ -134,12 +134,14 @@ def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, catego
     monkeypatch.setattr(tasks, "get_settings", lambda: get_settings().model_copy(update={"token_encryption_key": key.decode()}))
     monkeypatch.setattr(email_classifier, "classify_email", lambda subject, body: email_classifier.Classification(category, "interview", .98))
     application_id = uuid4()
-    def extract(subject, body, sender, applications):
+    def extract(subject, body, sender, applications, received_at):
         assert [a["id"] for a in applications] == [str(application_id)]
         calls.append(body)
         if expected == "GEMINI_FAILED":
             raise ValueError("provider failure with private details")
-        return {"application_id": str(application_id) if expected == "MATCHED" else None, "event": "interview"}
+        return {"application_id": str(application_id) if expected == "MATCHED" else None, "event": "interview",
+                "schedules": [{"kind": "interview", "action": "scheduled", "round_name": None,
+                               "day": "2026-12-03", "when": "December 3", "url": None}]}
     monkeypatch.setattr(email_event, "extract_email_event", extract)
     class FakeGmail:
         def __init__(self, refresh): pass
@@ -174,6 +176,10 @@ def test_local_classifier_gates_gemini_and_never_stores_body(monkeypatch, catego
                 assert "private email content" not in str(message.extracted_data)
                 [item] = gmail_auth.recruitment_messages(user_id, session)
                 assert item["application_id"] == (application_id if expected == "MATCHED" else None)
+                if expected in {"MATCHED", "UNMATCHED"}:
+                    from app.api.calendar import calendar
+                    [scheduled] = calendar(user_id, session)
+                    assert scheduled["day"] == "2026-12-03" and calendar(uuid4(), session) == []
                 if expected == "MATCHED":
                     from app.api.applications import list_applications
                     [app] = list_applications(user_id, session)

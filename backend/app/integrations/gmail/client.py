@@ -35,14 +35,21 @@ class _HTMLText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.hidden = 0
+        self.anchor = None
 
     def handle_starttag(self, tag, attrs):
         if tag in {"script", "style", "blockquote"}:
             self.hidden += 1
+        elif tag == "a" and not self.hidden:
+            self.anchor = dict(attrs).get("href")
         elif tag in {"p", "br", "div", "li"}:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if tag == "a" and self.anchor and not self.hidden:
+            if self.anchor.startswith("https://"):
+                self.parts.append(" <" + self.anchor + "> ")
+            self.anchor = None
         if tag in {"script", "style", "blockquote"} and self.hidden:
             self.hidden -= 1
 
@@ -78,12 +85,13 @@ def extract_body(payload: object) -> str | None:
         except (ValueError, binascii.Error):
             continue
         (plain if mime == "text/plain" else html).append(decoded)
-    if plain:
-        text = "\n".join(plain)
-    elif html:
+    if html:
         parser = _HTMLText()
         parser.feed("\n".join(html))
-        text = "".join(parser.parts)
+        rendered = "".join(parser.parts)
+        text = rendered if not plain or "<https://" in rendered else "\n".join(plain)
+    elif plain:
+        text = "\n".join(plain)
     else:
         return None
     lines = []

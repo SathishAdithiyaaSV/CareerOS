@@ -10,12 +10,14 @@ function dayKey(d:Date){
 }
 export function Calendar({events,loading}:{events:CalendarEvent[];loading:boolean}){
   const today=new Date()
-  const [month,setMonth]=useState(new Date(today.getFullYear(),today.getMonth(),1))
+  const next=events.find(e=>e.day>=dayKey(today))
+  const [chosenMonth,setMonth]=useState<Date|null>(null)
+  const initialDay=next?new Date(next.day+'T12:00:00'):today
+  const month=chosenMonth ?? new Date(initialDay.getFullYear(),initialDay.getMonth(),1)
   const [selected,setSelected]=useState('')
   const monthKey=dayKey(month).slice(0,7)
   const monthEvents=events.filter(e=>e.day.startsWith(monthKey))
   const visible=monthEvents.filter(e=>!selected || selected===e.day)
-  const next=events.find(e=>e.day>=dayKey(today))
   const offset=(month.getDay()+6)%7
   const days=new Date(month.getFullYear(),month.getMonth()+1,0).getDate()
   function move(by:number){

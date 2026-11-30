@@ -63,3 +63,9 @@ Run `make test` for the default suite. To include database, CPU embedding and co
 Discovery samples the configured boards. Provider outages and job-page changes can produce partial results. GitHub scanning covers up to 500 owned public, active, non-fork repositories. Sparse READMEs can yield zero indexable skills. The résumé worker selects up to three projects and can include the nearest available evidence when few skills meet its similarity threshold. Review the resulting claims before submitting.
 
 Gmail monitoring starts at connection time. Expired history requires a new starting point. Local classification can miss recruiter mail, model extraction can miss details, and ambiguous links can remain unattached. The database and compiler run locally, while enabled Gemini features send their inputs to Google. Application submission and email replies remain manual. [Classifier evaluation](docs/email-classifier-evaluation.md)
+
+## Live monitoring
+
+Open **Activity → Live monitor** during a workflow. It polls every two seconds and shows the selected run’s worker step, tool calls, decision reasons, Gemini requests, reported tokens, and estimated Gemini cost. Use the workflow selector to follow another queued, active or recent run. PostgreSQL holds terminal results and saved workflow events. Redis keeps the latest 100 live events per run and cumulative usage for seven days after the last update.
+
+For the default Gemini 3.5 Flash-Lite model, the estimate applies standard paid-tier text rates to provider-reported input, cached input, and output including thinking. Requests with missing usage or unconfigured rates are shown as unpriced. Local compute, free-tier allowances and account billing adjustments are outside this estimate. [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing/)

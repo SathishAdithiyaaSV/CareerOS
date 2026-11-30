@@ -1,6 +1,7 @@
 """Recover a single assigned interview/OA slot from labelled recruiter details."""
 import re
 from datetime import datetime
+from urllib.parse import urlsplit
 
 FIELD = re.compile(r"^\s*[-*•]?\s*(?:(?:interview|assessment|oa)\s+)?(date|time|round|deadline)\s*:\s*(.+)$", re.I)
 UNSET = re.compile(r"\b(tentative|proposed|cancelled|canceled|choose a slot|select a slot|suggested dates?)\b", re.I)
@@ -33,3 +34,39 @@ def labelled_schedule(kind, lines):
     return {"kind": kind, "action": "scheduled", "day": day.isoformat(),
             "when": " · ".join(filter(None, [dates[0], fields.get("time")])),
             "round_name": fields.get("round"), "url": None}
+
+
+LINK_LABELS = {
+    "interview": re.compile(r"\b(?:join\s+(?:the\s+|your\s+)?(?:interview|meeting|call)|(?:interview|meeting|video call)\s+(?:link|url))\b", re.I),
+    "assessment": re.compile(r"\b(?:(?:start|launch|open|take)\s+(?:your\s+|the\s+)?(?:assessment|test|oa)|(?:assessment|test|oa)\s+(?:link|url))\b", re.I),
+}
+
+
+def labelled_link(kind, body):
+    """Accept a unique join target beside an explicit invitation label."""
+    label = LINK_LABELS.get(kind)
+    if not label:
+        return None
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    links = set()
+    for i, line in enumerate(lines):
+        for match in label.finditer(line):
+            tail = line[match.end():].lstrip(" :-–—")
+            if not tail and i + 1 < len(lines):
+                tail = lines[i + 1]
+            # A rendered HTML button can contain a visible URL followed by its href.
+            target_match = re.match(r"""(?:https://[^\s<>"']+\s+)?<(https://[^\s<>]+)>""", tail)
+            if target_match:
+                target = target_match.group(1)
+            else:
+                target_match = re.match(r"""https://[^\s<>"']+""", tail)
+                if not target_match:
+                    continue
+                target = target_match.group().rstrip(".,;!")
+            try:
+                parts = urlsplit(target)
+                if parts.hostname and not parts.username and not parts.password and len(target) <= 3000:
+                    links.add(target)
+            except ValueError:
+                continue
+    return next(iter(links)) if len(links) == 1 else None

@@ -10,7 +10,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
-from app.services.calendar_schedule import labelled_schedule
+from app.services.calendar_schedule import labelled_link, labelled_schedule
 from app.integrations.gemini.job_requirements import provider_schema
 
 
@@ -92,6 +92,14 @@ def validate_event(result: EmailEvent, text: str, applications: list[dict]) -> d
                 recovered["action"] = "rescheduled" if items[0]["action"] == "rescheduled" else "scheduled"
                 items.clear()
             items.append(recovered)
+    items = data.get("schedules", [])
+    kind = items[0]["kind"] if len(items) == 1 else result.event
+    if len(items) <= 1 and not any(item["url"] for item in items):
+        url = labelled_link(kind, text.partition("\nEmail: ")[2] or text)
+        if url and items:
+            items[0]["url"] = url
+        elif url:
+            data["schedules"] = [Schedule(kind=kind, action="link", url=url).model_dump(exclude={"time_excerpt"})]
     return data
 
 
@@ -108,7 +116,7 @@ def extract_email_event(subject: str | None, body: str, sender: str | None, appl
               "For another explicit hiring stage copy its name to stage_name. Leave stage_name null for general correspondence. "
               "In details copy up to eight short relevant excerpts (max 400 characters each) covering scheduled dates, times, "
               "time zones, round names, deadlines, location, format, required actions or other instructions actually stated. "
-              "Include any statement that scheduling details will follow or that someone will contact the applicant. Retain relative dates exactly. Exclude signatures, credentials and private meeting links. "
+              "Include any statement that scheduling details will follow or that someone will contact the applicant. Retain relative dates exactly. Exclude signatures and credentials. Keep join URLs out of details and copy them into schedules[].url. "
               "Each supplied company, role and requisition_id must be copied exactly from the email. "
               "Copy a short exact phrase (3 to 8 consecutive words) from the email as evidence. Preserve spelling and punctuation.\nApplications: " + json.dumps(applications) + "\nEmail:\n" + text)
     prompt += ("\nExtract schedules for confirmed interviews or online assessments, including OA deadlines. "

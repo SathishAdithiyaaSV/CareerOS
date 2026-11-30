@@ -32,9 +32,9 @@ def test_link_validation_and_html_button():
     event = EmailEvent(event="assessment", application_id=None, schedules=[item], evidence="Take your OA")
     assert validate_event(event, body, [])["schedules"][0]["url"] == item.url
     item.url = "https://test.example/s"
-    assert validate_event(event, body, [])["schedules"][0]["url"] is None
+    assert validate_event(event, body, [])["schedules"][0]["url"] == "https://test.example/s?a=1&b=2"
     item.when = "next Friday"
-    assert "schedules" not in validate_event(event, body, [])
+    assert validate_event(event, body, [])["schedules"][0]["day"] is None
 
 
 def test_assigned_slot_survives_confirmation_request_and_split_quotes():
@@ -52,3 +52,16 @@ def test_assigned_slot_survives_confirmation_request_and_split_quotes():
                                  when="December 7, 2026", time_excerpt="2:30 PM – 3:30 PM IST")]
     schedule, = validate_event(result, "\n".join(lines), [])["schedules"]
     assert schedule["when"] == legacy["when"]
+
+
+def test_labelled_join_anchor_repairs_omitted_model_url():
+    url = "https://meet.example.org/room?invite=123&lang=en"
+    text = "Date: December 7, 2026\nTime: 2:30 PM IST\nJoin Interview: " + url + " <" + url + ">"
+    result = EmailEvent(event="interview", application_id=None, evidence="Join Interview:")
+    item, = validate_event(result, text, [])["schedules"]
+    assert item["day"] == "2026-12-07" and item["url"] == url
+    followup = "Join Interview:\n" + url
+    item, = validate_event(result, followup, [])["schedules"]
+    assert item["action"] == "link" and item["url"] == url
+    ambiguous = followup + "\nMeeting link: https://example.org/different"
+    assert "schedules" not in validate_event(result, ambiguous, [])

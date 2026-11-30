@@ -55,7 +55,7 @@ export function OpportunityPrep({jobId,token,onTracked}:Props){
       <span className="rail" aria-hidden="true"/>{phase.label}
     </li>)}</ol>
     {(failed||error)&&<button onClick={()=>setAttempt(a=>a+1)}>Retry preparation</button>}
-    {run?.output?.skill_matches?.map(match=><p key={match.title}><strong>{match.title}</strong> · {match.required.length}/{match.total} JD skills: {match.required.join(', ')}</p>)}
+    {run?.output?.skill_matches?.map(match=><p key={match.title}><strong>{match.title}</strong> · {match.required.length ? `${match.required.length}/${match.total} JD skills · ${match.required.join(', ')}` : 'Selected by closest project evidence'}</p>)}
     {!run?.output?.skill_matches?.length&&run?.output?.projects&&<p>{run.output.projects.length?'Selected projects: '+run.output.projects.join(', '):'No matching projects found in the synced repositories.'}</p>}
     {resume&&<LatexEditor initialId={resume} token={token}/>}
   </section>

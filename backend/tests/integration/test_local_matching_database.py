@@ -102,6 +102,10 @@ def test_skill_coverage_cache_and_source_change(monkeypatch):
             assert rank() == first and len(calls) == 3
             broad.description = "Used Go."
             assert [p["title"] for p in rank()] == ["Database"]
+            nearest = matching.rank_projects(db, user.id, job, "Needs Python and SQL.", encode, include_nearest=True)
+            assert [p["title"] for p in nearest] == ["Database", "Service"]
+            assert nearest[1]["matched_skills"] == []
+            assert nearest[1]["passages"] == ["Used Go."]
             assert len(calls) == 4
             assert db.scalars(select(IndexedSkill.name).join(SkillIndex)
                               .where(SkillIndex.project_id == broad.id)).all() == ["Go"]

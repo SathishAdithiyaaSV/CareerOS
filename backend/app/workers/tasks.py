@@ -451,6 +451,10 @@ def schedule_sources() -> int:
     return len(queued)
 
 
+class PreparationInputError(ValueError):
+    pass
+
+
 @celery_app.task(name="careeros.prepare_opportunity")
 def prepare_opportunity(run_id: str) -> None:
     from sqlalchemy import text
@@ -506,11 +510,12 @@ def prepare_opportunity(run_id: str) -> None:
                     scans.add(scan)
                     scans.commit()
                     scan_github_task.run(str(scan.id))
-            ranked = rank_projects(db, run.user_id, job, source, embed_texts, lambda: checkpoint(db, run), SessionLocal)
+            ranked = rank_projects(db, run.user_id, job, source, embed_texts, lambda: checkpoint(db, run), SessionLocal, include_nearest=True)
             selected = ranked[:3]
-            if selected:
-                stage("Writing tailored project bullets")
-                selected = draft_bullets(job.title, source, selected)
+            if not selected:
+                raise PreparationInputError("Cannot prepare a résumé without indexed project evidence and job skills. Check the GitHub sync and job description, then retry.")
+            stage("Writing tailored project bullets")
+            selected = draft_bullets(job.title, source, selected)
             stage("Compiling tailored résumé")
             user = db.get(User, run.user_id)
             snapshot = profile_snapshot(db, user)
@@ -534,6 +539,6 @@ def prepare_opportunity(run_id: str) -> None:
         except Exception as exc:
             db.rollback()
             run = db.get(AgentRun, UUID(run_id))
-            run.error = str(exc) if isinstance(exc, CompilationError) else f"{run.current_node} failed. Try preparing this opportunity again."
+            run.error = str(exc) if isinstance(exc, (CompilationError, PreparationInputError)) else f"{run.current_node} failed. Try preparing this opportunity again."
             run.status, run.completed_at = "FAILED", datetime.now(UTC)
             db.commit()

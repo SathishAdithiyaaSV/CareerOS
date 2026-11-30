@@ -12,7 +12,7 @@ from app.db.models import IndexedSkill, Project, ProjectEvidence, Repository, Sk
 from app.integrations.gemini.skills import extract_skills
 from app.integrations.local_embeddings import MODEL_KEY
 
-DRAFT_FORMAT = "skill_vectors_three_bullets_v2"
+DRAFT_FORMAT = "skill_vectors_nearest_projects_v3"
 MIN_SKILL_COSINE = 0.65
 
 
@@ -50,7 +50,7 @@ def project_source(db, project, repo):
             repo.description if repo else None, repo.readme_text if repo else None]))[:60000]
 
 
-def rank_projects(db, user_id, job, jd, encode, check=lambda: None, cache_session=None):
+def rank_projects(db, user_id, job, jd, encode, check=lambda: None, cache_session=None, *, include_nearest=False):
     def persist(kind, source_id, source):
         if cache_session is None:
             return index_skills(db, kind, source_id, source, encode)
@@ -82,17 +82,21 @@ def rank_projects(db, user_id, job, jd, encode, check=lambda: None, cache_sessio
         func.row_number().over(partition_by=(demonstrated.index_id, required.name),
             order_by=(distance, demonstrated.name)).label("position")).select_from(demonstrated).join(
                 required, required.index_id == job_index).where(demonstrated.index_id.in_(projects)).subquery()
-    matches = defaultdict(list)
-    for row in db.execute(select(pairs).where(pairs.c.position == 1,
-            pairs.c.distance <= 1 - MIN_SKILL_COSINE).order_by(pairs.c.distance, pairs.c.required)):
-        matches[row.project_index].append({"required": row.required, "demonstrated": row.demonstrated,
+    best_pairs = select(pairs).where(pairs.c.position == 1)
+    if not include_nearest:
+        best_pairs = best_pairs.where(pairs.c.distance <= 1 - MIN_SKILL_COSINE)
+    candidates = defaultdict(list)
+    for row in db.execute(best_pairs.order_by(pairs.c.distance, pairs.c.required)):
+        candidates[row.project_index].append({"required": row.required, "demonstrated": row.demonstrated,
             "similarity": round(1-row.distance, 4), "evidence": row.evidence})
     ranked = []
-    for index_id, skill_matches in matches.items():
+    for index_id, nearest in candidates.items():
         project, repo = projects[index_id]
+        skill_matches = [m for m in nearest if m["similarity"] >= MIN_SKILL_COSINE]
         score = sum(m["similarity"] for m in skill_matches) / total
+        proximity = sum(m["similarity"] for m in nearest) / total
         ranked.append({"project_id": str(project.id), "title": project.title, "similarity": round(score, 4),
-            "matched_skills": skill_matches, "total_job_skills": total,
-            "passages": list(dict.fromkeys(m["evidence"] for m in skill_matches))[:8],
+            "proximity": round(proximity, 4), "matched_skills": skill_matches, "total_job_skills": total,
+            "passages": list(dict.fromkeys(m["evidence"] for m in nearest))[:8],
             "repository": repo.full_name if repo else None, "readme_sha": repo.readme_sha if repo else None})
-    return sorted(ranked, key=lambda p: (-p["similarity"], p["project_id"]))[:10]
+    return sorted(ranked, key=lambda p: (-p["similarity"], -p["proximity"], p["project_id"]))[:10]
